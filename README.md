@@ -5,7 +5,7 @@ A Rosetta2-style userspace ELF translator for **macOS Apple Silicon (`arm64`)** 
 ## Features
 - **ELF32 & ELF64 Loader** (`src/elf_loader.c`): `ET_EXEC` and `ET_DYN` (PIE), up-converting `ELF32`/`i386` into a unified 64-bit runtime, plus `PT_INTERP` dynamic linker loading via `ROSETTA3_SYSROOT`.
 - **Execution Engine + ARM64 `MAP_JIT`** (`src/x86_64_exec.c`, `src/jit_arm64.c`):
-  - Full `x86_64` GPR/RFLAGS/16×XMM SSE/SSE2 interpreter with unlimited instruction count (optional `R3_MAX_INSNS`).
+  - Userspace `x86_64` GPR/RFLAGS/16×XMM SSE/SSE2 + x87 interpreter with unlimited instruction count (optional `R3_MAX_INSNS`).
   - Native Apple Silicon `MAP_JIT` basic-block compiler for flag-safe register/immediate sequences (`R3_JIT_STATS=1` to print stats, `R3_NO_JIT=1` to compare).
   - 32-bit `i386` mode with `int 0x80` → 64-bit syscall translation.
 - **Linux → macOS Syscall Translator** (`src/syscall_translator.c`):

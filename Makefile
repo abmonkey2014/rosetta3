@@ -138,6 +138,8 @@ test: $(BIN) $(TEST_GEN)
 	@echo "=== Inspect & Run hello_win64.exe (Windows PE32+ routing) ==="
 	$(BIN) --inspect $(BUILD_DIR)/hello_win64.exe
 	$(BIN) --trace $(BUILD_DIR)/hello_win64.exe
+	@echo "=== Run x86_fixes_x86_64.elf (RCL/RCR, OF, LZCNT, POPCNT, CMOV32) ==="
+	$(BIN) $(BUILD_DIR)/x86_fixes_x86_64.elf
 
 clean:
 	rm -rf $(BUILD_DIR)

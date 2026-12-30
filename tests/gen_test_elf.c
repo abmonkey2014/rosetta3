@@ -805,6 +805,85 @@ static void generate_win64_pe(const char *out_dir) {
     fclose(fp);
 }
 
+static void generate_x86_fixes_test(const char *out_dir) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/x86_fixes_x86_64.elf", out_dir);
+
+    const char ok_msg[] = "All x86_64 fixes verified (RCL/RCR, shift/MUL OF, LZCNT=2, POPCNT=8, CMOV32)!\n";
+    uint8_t code[256];
+    size_t p = 0;
+
+    /* 1. RCL: xor eax, eax; stc; rcl eax, 1; cmp eax, 1; jne fail */
+    code[p++] = 0x31; code[p++] = 0xC0;
+    code[p++] = 0xF9; /* stc */
+    code[p++] = 0xD1; code[p++] = 0xD0; /* rcl eax, 1 */
+    code[p++] = 0x83; code[p++] = 0xF8; code[p++] = 0x01;
+    code[p++] = 0x75; size_t fail1 = p++;
+
+    /* 2. RCR: xor eax, eax; stc; rcr eax, 1; cmp eax, 0x80000000; jne fail */
+    code[p++] = 0x31; code[p++] = 0xC0;
+    code[p++] = 0xF9;
+    code[p++] = 0xD1; code[p++] = 0xD8; /* rcr eax, 1 */
+    code[p++] = 0x3D; uint32_t msb = 0x80000000U; memcpy(code + p, &msb, 4); p += 4;
+    code[p++] = 0x75; size_t fail2 = p++;
+
+    /* 3. SHL OF: mov eax, 0x40000000; shl eax, 1; jno fail */
+    emit_mov_r32_imm32(code, &p, 0, 0x40000000U);
+    code[p++] = 0xD1; code[p++] = 0xE0; /* shl eax, 1 */
+    code[p++] = 0x71; size_t fail3 = p++; /* jno */
+
+    /* 4. IMUL OF: mov eax, 0x10000; imul eax, eax; jno fail */
+    emit_mov_r32_imm32(code, &p, 0, 0x10000U);
+    code[p++] = 0x0F; code[p++] = 0xAF; code[p++] = 0xC0;
+    code[p++] = 0x71; size_t fail4 = p++;
+
+    /* 5. LZCNT: mov ecx, 0x20000000; lzcnt eax, ecx; cmp eax, 2; jne fail */
+    emit_mov_r32_imm32(code, &p, 1, 0x20000000U);
+    code[p++] = 0xF3; code[p++] = 0x0F; code[p++] = 0xBD; code[p++] = 0xC1;
+    code[p++] = 0x83; code[p++] = 0xF8; code[p++] = 0x02;
+    code[p++] = 0x75; size_t fail5 = p++;
+
+    /* 6. POPCNT: mov ecx, 0xF0F0; popcnt eax, ecx; cmp eax, 8; jne fail */
+    emit_mov_r32_imm32(code, &p, 1, 0xF0F0U);
+    code[p++] = 0xF3; code[p++] = 0x0F; code[p++] = 0xB8; code[p++] = 0xC1;
+    code[p++] = 0x83; code[p++] = 0xF8; code[p++] = 0x08;
+    code[p++] = 0x75; size_t fail6 = p++;
+
+    /* 7. CMOV32 untaken clears upper 32 bits: mov rax, -1; xor ecx, ecx; cmp ecx, 0; cmovne eax, ecx; shr rax, 32; test eax, eax; jnz fail */
+    emit_mov_r64_imm64(code, &p, 0, ~0ULL);
+    code[p++] = 0x31; code[p++] = 0xC9;
+    code[p++] = 0x83; code[p++] = 0xF9; code[p++] = 0x00;
+    code[p++] = 0x0F; code[p++] = 0x45; code[p++] = 0xC1; /* cmovne eax, ecx */
+    code[p++] = 0x48; code[p++] = 0xC1; code[p++] = 0xE8; code[p++] = 0x20; /* shr rax, 32 */
+    code[p++] = 0x85; code[p++] = 0xC0;
+    code[p++] = 0x75; size_t fail7 = p++;
+
+    /* pass: write(1, ok_msg, len); exit_group(0) */
+    emit_mov_r32_imm32(code, &p, 0, 1);
+    emit_mov_r32_imm32(code, &p, 7, 1);
+    emit_mov_r64_imm64(code, &p, 6, 0x401800ULL);
+    emit_mov_r32_imm32(code, &p, 2, (uint32_t)(sizeof(ok_msg) - 1));
+    emit_syscall(code, &p);
+    emit_mov_r32_imm32(code, &p, 0, 231);
+    code[p++] = 0x31; code[p++] = 0xFF;
+    emit_syscall(code, &p);
+
+    /* fail: exit_group(1) */
+    size_t fail_pc = p;
+    code[fail1] = (uint8_t)(fail_pc - (fail1 + 1));
+    code[fail2] = (uint8_t)(fail_pc - (fail2 + 1));
+    code[fail3] = (uint8_t)(fail_pc - (fail3 + 1));
+    code[fail4] = (uint8_t)(fail_pc - (fail4 + 1));
+    code[fail5] = (uint8_t)(fail_pc - (fail5 + 1));
+    code[fail6] = (uint8_t)(fail_pc - (fail6 + 1));
+    code[fail7] = (uint8_t)(fail_pc - (fail7 + 1));
+    emit_mov_r32_imm32(code, &p, 0, 231);
+    emit_mov_r32_imm32(code, &p, 7, 1);
+    emit_syscall(code, &p);
+
+    emit_elf64_x86_64(path, code, p, (const uint8_t *)ok_msg, sizeof(ok_msg) - 1);
+}
+
 int main(int argc, char **argv) {
     const char *out_dir = (argc > 1) ? argv[1] : ".";
     generate_hello(out_dir);
@@ -815,5 +894,6 @@ int main(int argc, char **argv) {
     generate_i386_tls(out_dir);
     generate_aarch64_hello(out_dir);
     generate_win64_pe(out_dir);
+    generate_x86_fixes_test(out_dir);
     return 0;
 }

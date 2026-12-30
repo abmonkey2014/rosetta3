@@ -737,7 +737,25 @@ static int exec_step_inner(R3_GuestImage *img,
             uint64_t a = 0, imm = 0;
             if (!read_rm(img, cpu, is_reg, rm_reg, addr, op_size, pfx.has_rex, &a)) return -1;
             if (!fetch_imm_sext(img, cpu, imm_sz, &imm)) return -1;
-            write_reg(cpu, reg, op_size, a * imm, pfx.has_rex);
+            bool ov = false;
+            uint64_t res = 0;
+            if (op_size == 8) {
+                __int128 prod = (__int128)(int64_t)a * (__int128)(int64_t)imm;
+                int64_t trunc = (int64_t)prod;
+                res = (uint64_t)trunc;
+                ov = ((__int128)trunc != prod);
+            } else if (op_size == 4) {
+                int64_t prod = (int64_t)(int32_t)a * (int64_t)(int32_t)imm;
+                res = (uint64_t)(uint32_t)prod;
+                ov = ((int64_t)(int32_t)prod != prod);
+            } else {
+                int32_t prod = (int32_t)(int16_t)a * (int32_t)(int16_t)imm;
+                res = (uint64_t)(uint16_t)prod;
+                ov = ((int32_t)(int16_t)prod != prod);
+            }
+            write_reg(cpu, reg, op_size, res, pfx.has_rex);
+            if (ov) cpu->rflags |= (R3_CF | R3_OF);
+            else cpu->rflags &= ~(R3_CF | R3_OF);
             return 0;
         }
         case 0x80:
@@ -1069,21 +1087,62 @@ static int exec_step_inner(R3_GuestImage *img,
                 if (sop == 0) { /* ROL */
                     unsigned r = cnt % bits;
                     if (r > 0) val = ((val << r) | (val >> (bits - r))) & m;
-                    if (val & 1) cpu->rflags |= R3_CF; else cpu->rflags &= ~R3_CF;
+                    bool cf = (val & 1ULL) != 0;
+                    if (cf) cpu->rflags |= R3_CF; else cpu->rflags &= ~R3_CF;
+                    if (cnt == 1) {
+                        if (((val >> (bits - 1)) & 1ULL) ^ (cf ? 1ULL : 0ULL)) cpu->rflags |= R3_OF;
+                        else cpu->rflags &= ~R3_OF;
+                    }
                 } else if (sop == 1) { /* ROR */
                     unsigned r = cnt % bits;
                     if (r > 0) val = ((val >> r) | (val << (bits - r))) & m;
-                    if (val & sign_bit(sz)) cpu->rflags |= R3_CF; else cpu->rflags &= ~R3_CF;
+                    bool cf = (val & sign_bit(sz)) != 0;
+                    if (cf) cpu->rflags |= R3_CF; else cpu->rflags &= ~R3_CF;
+                    if (cnt == 1) {
+                        if (((val >> (bits - 1)) & 1ULL) ^ ((val >> (bits - 2)) & 1ULL)) cpu->rflags |= R3_OF;
+                        else cpu->rflags &= ~R3_OF;
+                    }
+                } else if (sop == 2) { /* RCL */
+                    unsigned r = cnt % (bits + 1);
+                    bool cf = (cpu->rflags & R3_CF) != 0;
+                    for (unsigned i = 0; i < r; i++) {
+                        bool new_cf = ((val >> (bits - 1)) & 1ULL) != 0;
+                        val = ((val << 1) | (cf ? 1ULL : 0ULL)) & m;
+                        cf = new_cf;
+                    }
+                    if (cf) cpu->rflags |= R3_CF; else cpu->rflags &= ~R3_CF;
+                    if (cnt == 1) {
+                        if (((val >> (bits - 1)) & 1ULL) ^ (cf ? 1ULL : 0ULL)) cpu->rflags |= R3_OF;
+                        else cpu->rflags &= ~R3_OF;
+                    }
+                } else if (sop == 3) { /* RCR */
+                    unsigned r = cnt % (bits + 1);
+                    bool cf = (cpu->rflags & R3_CF) != 0;
+                    uint64_t orig_msb = (val >> (bits - 1)) & 1ULL;
+                    for (unsigned i = 0; i < r; i++) {
+                        bool new_cf = (val & 1ULL) != 0;
+                        val = (val >> 1) | (cf ? (1ULL << (bits - 1)) : 0ULL);
+                        cf = new_cf;
+                    }
+                    val &= m;
+                    if (cf) cpu->rflags |= R3_CF; else cpu->rflags &= ~R3_CF;
+                    if (cnt == 1) {
+                        if (((val >> (bits - 1)) & 1ULL) ^ orig_msb) cpu->rflags |= R3_OF;
+                        else cpu->rflags &= ~R3_OF;
+                    }
                 } else if (sop == 4 || sop == 6) { /* SHL / SAL */
                     bool cf = ((val >> (bits - cnt)) & 1ULL) != 0;
                     val = (val << cnt) & m;
                     update_flags_logic(cpu, val, sz);
                     if (cf) cpu->rflags |= R3_CF;
+                    if (cnt == 1 && (((val >> (bits - 1)) & 1ULL) ^ (cf ? 1ULL : 0ULL))) cpu->rflags |= R3_OF;
                 } else if (sop == 5) { /* SHR */
+                    uint64_t orig_msb = (val >> (bits - 1)) & 1ULL;
                     bool cf = ((val >> (cnt - 1)) & 1ULL) != 0;
                     val = (val >> cnt);
                     update_flags_logic(cpu, val, sz);
                     if (cf) cpu->rflags |= R3_CF;
+                    if (cnt == 1 && orig_msb) cpu->rflags |= R3_OF;
                 } else if (sop == 7) { /* SAR */
                     bool cf = ((val >> (cnt - 1)) & 1ULL) != 0;
                     if (sz == 8) val = (uint64_t)((int64_t)val >> cnt);
@@ -1275,41 +1334,55 @@ static int exec_step_inner(R3_GuestImage *img,
                     return write_rm(img, cpu, is_reg, rm_reg, addr, size, pfx.has_rex, res) ? 0 : -1;
                 }
                 case 4: { /* MUL unsigned */
+                    bool ov = false;
                     if (size == 8) {
                         __uint128_t prod = (__uint128_t)cpu->gpr[R3_REG_RAX] * (__uint128_t)val;
                         cpu->gpr[R3_REG_RAX] = (uint64_t)prod;
                         cpu->gpr[R3_REG_RDX] = (uint64_t)(prod >> 64);
+                        ov = (cpu->gpr[R3_REG_RDX] != 0);
                     } else if (size == 4) {
                         uint64_t prod = (cpu->gpr[R3_REG_RAX] & 0xFFFFFFFFULL) * (val & 0xFFFFFFFFULL);
                         write_reg(cpu, R3_REG_RAX, 4, prod & 0xFFFFFFFFULL, pfx.has_rex);
                         write_reg(cpu, R3_REG_RDX, 4, prod >> 32, pfx.has_rex);
+                        ov = ((prod >> 32) != 0);
                     } else if (size == 2) {
                         uint32_t prod = (uint32_t)(cpu->gpr[R3_REG_RAX] & 0xFFFFULL) * (uint32_t)(val & 0xFFFFULL);
                         write_reg(cpu, R3_REG_RAX, 2, prod & 0xFFFFU, pfx.has_rex);
                         write_reg(cpu, R3_REG_RDX, 2, prod >> 16, pfx.has_rex);
+                        ov = ((prod >> 16) != 0);
                     } else {
                         uint16_t prod = (uint16_t)(cpu->gpr[R3_REG_RAX] & 0xFFULL) * (uint16_t)(val & 0xFFULL);
                         write_reg(cpu, R3_REG_RAX, 2, prod, pfx.has_rex);
+                        ov = ((prod >> 8) != 0);
                     }
+                    if (ov) cpu->rflags |= (R3_CF | R3_OF);
+                    else cpu->rflags &= ~(R3_CF | R3_OF);
                     return 0;
                 }
                 case 5: { /* IMUL signed 1-operand */
+                    bool ov = false;
                     if (size == 8) {
                         __int128 prod = (__int128)(int64_t)cpu->gpr[R3_REG_RAX] * (__int128)(int64_t)val;
                         cpu->gpr[R3_REG_RAX] = (uint64_t)prod;
                         cpu->gpr[R3_REG_RDX] = (uint64_t)((__uint128_t)prod >> 64);
+                        ov = ((__int128)(int64_t)cpu->gpr[R3_REG_RAX] != prod);
                     } else if (size == 4) {
                         int64_t prod = (int64_t)(int32_t)cpu->gpr[R3_REG_RAX] * (int64_t)(int32_t)val;
                         write_reg(cpu, R3_REG_RAX, 4, (uint64_t)prod & 0xFFFFFFFFULL, pfx.has_rex);
                         write_reg(cpu, R3_REG_RDX, 4, ((uint64_t)prod >> 32) & 0xFFFFFFFFULL, pfx.has_rex);
+                        ov = ((int64_t)(int32_t)prod != prod);
                     } else if (size == 2) {
                         int32_t prod = (int32_t)(int16_t)cpu->gpr[R3_REG_RAX] * (int32_t)(int16_t)val;
                         write_reg(cpu, R3_REG_RAX, 2, (uint64_t)prod & 0xFFFFULL, pfx.has_rex);
                         write_reg(cpu, R3_REG_RDX, 2, ((uint64_t)prod >> 16) & 0xFFFFULL, pfx.has_rex);
+                        ov = ((int32_t)(int16_t)prod != prod);
                     } else {
                         int16_t prod = (int16_t)(int8_t)cpu->gpr[R3_REG_RAX] * (int16_t)(int8_t)val;
                         write_reg(cpu, R3_REG_RAX, 2, (uint16_t)prod, pfx.has_rex);
+                        ov = ((int16_t)(int8_t)prod != prod);
                     }
+                    if (ov) cpu->rflags |= (R3_CF | R3_OF);
+                    else cpu->rflags &= ~(R3_CF | R3_OF);
                     return 0;
                 }
                 case 6: { /* DIV unsigned */
@@ -1753,6 +1826,60 @@ static int exec_step_inner(R3_GuestImage *img,
                 return 0;
             }
 
+            if (op2 == 0xD5 || op2 == 0xF4 || op2 == 0x67 || op2 == 0xDC || op2 == 0xD8 || op2 == 0x14) {
+                /* PMULLW (0xD5), PMULUDQ (0xF4), PACKUSWB (0x67), PADDUSB (0xDC), PSUBUSB (0xD8), UNPCKLPS/PD (0x14) */
+                uint8_t modrm = 0;
+                if (!fetch_u8(img, cpu, &modrm)) return -1;
+                unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+                bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+                if (!decode_modrm_ea(img, cpu, &pfx, modrm, &is_reg, &rm_reg, &addr)) return -1;
+                uint8_t d[16], s[16] = {0}, out[16] = {0};
+                memcpy(d, cpu->xmm[reg], 16);
+                if (is_reg) memcpy(s, cpu->xmm[rm_reg], 16);
+                else if (!r3_mem_read(img, addr, s, 16)) return -1;
+
+                if (op2 == 0xD5) { /* PMULLW */
+                    for (int i = 0; i < 8; i++) {
+                        int16_t a, b; memcpy(&a, d + i * 2, 2); memcpy(&b, s + i * 2, 2);
+                        uint16_t r = (uint16_t)(a * b);
+                        memcpy(out + i * 2, &r, 2);
+                    }
+                } else if (op2 == 0xF4) { /* PMULUDQ */
+                    for (int i = 0; i < 2; i++) {
+                        uint32_t a, b; memcpy(&a, d + i * 8, 4); memcpy(&b, s + i * 8, 4);
+                        uint64_t r = (uint64_t)a * (uint64_t)b;
+                        memcpy(out + i * 8, &r, 8);
+                    }
+                } else if (op2 == 0x67) { /* PACKUSWB */
+                    for (int i = 0; i < 8; i++) {
+                        int16_t a, b; memcpy(&a, d + i * 2, 2); memcpy(&b, s + i * 2, 2);
+                        out[i]     = (a < 0) ? 0 : (a > 255) ? 255 : (uint8_t)a;
+                        out[i + 8] = (b < 0) ? 0 : (b > 255) ? 255 : (uint8_t)b;
+                    }
+                } else if (op2 == 0xDC) { /* PADDUSB */
+                    for (int i = 0; i < 16; i++) {
+                        uint16_t sum = (uint16_t)d[i] + (uint16_t)s[i];
+                        out[i] = sum > 255 ? 255 : (uint8_t)sum;
+                    }
+                } else if (op2 == 0xD8) { /* PSUBUSB */
+                    for (int i = 0; i < 16; i++) {
+                        out[i] = (d[i] > s[i]) ? (uint8_t)(d[i] - s[i]) : 0;
+                    }
+                } else if (op2 == 0x14) { /* UNPCKLPS / UNPCKLPD */
+                    if (pfx.op_size_16) {
+                        memcpy(out + 0, d + 0, 8);
+                        memcpy(out + 8, s + 0, 8);
+                    } else {
+                        memcpy(out + 0,  d + 0, 4);
+                        memcpy(out + 4,  s + 0, 4);
+                        memcpy(out + 8,  d + 4, 4);
+                        memcpy(out + 12, s + 4, 4);
+                    }
+                }
+                memcpy(cpu->xmm[reg], out, 16);
+                return 0;
+            }
+
             if (op2 == 0x54 || op2 == 0x55 || op2 == 0x56) { /* ANDPS/ANDNPS/ORPS */
                 uint8_t modrm = 0;
                 if (!fetch_u8(img, cpu, &modrm)) return -1;
@@ -2096,6 +2223,9 @@ static int exec_step_inner(R3_GuestImage *img,
                 if (!read_rm(img, cpu, is_reg, rm_reg, addr, op_size, pfx.has_rex, &val)) return -1;
                 if (eval_cond(cpu, op2 & 0xF)) {
                     write_reg(cpu, reg, op_size, val, pfx.has_rex);
+                } else if (op_size == 4) {
+                    /* 32-bit CMOV always zero-extends destination even when not taken */
+                    cpu->gpr[reg] &= 0xFFFFFFFFULL;
                 }
                 return 0;
             }
@@ -2108,7 +2238,25 @@ static int exec_step_inner(R3_GuestImage *img,
                 if (!decode_modrm_ea(img, cpu, &pfx, modrm, &is_reg, &rm_reg, &addr)) return -1;
                 uint64_t a = read_reg(cpu, reg, op_size, pfx.has_rex), b = 0;
                 if (!read_rm(img, cpu, is_reg, rm_reg, addr, op_size, pfx.has_rex, &b)) return -1;
-                write_reg(cpu, reg, op_size, a * b, pfx.has_rex);
+                bool ov = false;
+                uint64_t res = 0;
+                if (op_size == 8) {
+                    __int128 prod = (__int128)(int64_t)a * (__int128)(int64_t)b;
+                    int64_t trunc = (int64_t)prod;
+                    res = (uint64_t)trunc;
+                    ov = ((__int128)trunc != prod);
+                } else if (op_size == 4) {
+                    int64_t prod = (int64_t)(int32_t)a * (int64_t)(int32_t)b;
+                    res = (uint64_t)(uint32_t)prod;
+                    ov = ((int64_t)(int32_t)prod != prod);
+                } else {
+                    int32_t prod = (int32_t)(int16_t)a * (int32_t)(int16_t)b;
+                    res = (uint64_t)(uint16_t)prod;
+                    ov = ((int32_t)(int16_t)prod != prod);
+                }
+                write_reg(cpu, reg, op_size, res, pfx.has_rex);
+                if (ov) cpu->rflags |= (R3_CF | R3_OF);
+                else cpu->rflags &= ~(R3_CF | R3_OF);
                 return 0;
             }
 
@@ -2243,7 +2391,7 @@ static int exec_step_inner(R3_GuestImage *img,
                 }
             }
 
-            if (op2 == 0xBC || op2 == 0xBD) { /* BSF / BSR r, r/m */
+            if (op2 == 0xB8 && pfx.rep) { /* POPCNT r, r/m */
                 uint8_t modrm = 0;
                 if (!fetch_u8(img, cpu, &modrm)) return -1;
                 unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
@@ -2252,6 +2400,37 @@ static int exec_step_inner(R3_GuestImage *img,
                 uint64_t val = 0;
                 if (!read_rm(img, cpu, is_reg, rm_reg, addr, op_size, pfx.has_rex, &val)) return -1;
                 val &= mask_for_size(op_size);
+                unsigned cnt = (unsigned)__builtin_popcountll(val);
+                write_reg(cpu, reg, op_size, cnt, pfx.has_rex);
+                cpu->rflags &= ~(R3_CF | R3_OF | R3_SF | R3_AF | R3_PF | R3_ZF);
+                if (cnt == 0) cpu->rflags |= R3_ZF;
+                return 0;
+            }
+
+            if (op2 == 0xBC || op2 == 0xBD) { /* BSF/TZCNT (0xBC) & BSR/LZCNT (0xBD) */
+                uint8_t modrm = 0;
+                if (!fetch_u8(img, cpu, &modrm)) return -1;
+                unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+                bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+                if (!decode_modrm_ea(img, cpu, &pfx, modrm, &is_reg, &rm_reg, &addr)) return -1;
+                uint64_t val = 0;
+                if (!read_rm(img, cpu, is_reg, rm_reg, addr, op_size, pfx.has_rex, &val)) return -1;
+                val &= mask_for_size(op_size);
+                unsigned bits = op_size * 8;
+                if (pfx.rep) { /* TZCNT / LZCNT */
+                    if (val == 0) {
+                        write_reg(cpu, reg, op_size, bits, pfx.has_rex);
+                        cpu->rflags = (cpu->rflags & ~R3_ZF) | R3_CF;
+                    } else {
+                        unsigned cnt = (op2 == 0xBC)
+                            ? (unsigned)__builtin_ctzll(val)
+                            : ((unsigned)__builtin_clzll(val) - (64U - bits));
+                        write_reg(cpu, reg, op_size, cnt, pfx.has_rex);
+                        cpu->rflags &= ~(R3_CF | R3_ZF);
+                        if (cnt == 0) cpu->rflags |= R3_ZF;
+                    }
+                    return 0;
+                }
                 if (val == 0) {
                     cpu->rflags |= R3_ZF;
                 } else {
@@ -2260,7 +2439,7 @@ static int exec_step_inner(R3_GuestImage *img,
                     if (op2 == 0xBC) {
                         while ((val & (1ULL << idx)) == 0) idx++;
                     } else {
-                        idx = (op_size == 8 ? 63 : (op_size == 2 ? 15 : 31));
+                        idx = bits - 1;
                         while ((val & (1ULL << idx)) == 0) idx--;
                     }
                     write_reg(cpu, reg, op_size, idx, pfx.has_rex);
