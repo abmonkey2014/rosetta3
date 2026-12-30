@@ -647,9 +647,40 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
         case 97: /* getrlimit */
             ret = r3_sys_prlimit64(image, (int)ctx->args[0], 0, ctx->args[1]);
             break;
+        case 98: /* getrusage */ {
+            int who = (int)ctx->args[0];
+            uint64_t ru_va = ctx->args[1];
+            int64_t lru[18];
+            memset(lru, 0, sizeof(lru));
+#ifndef _WIN32
+            struct rusage ru;
+            int hwho = (who == -1) ? RUSAGE_CHILDREN : RUSAGE_SELF;
+            if (getrusage(hwho, &ru) == 0) {
+                lru[0] = (int64_t)ru.ru_utime.tv_sec;
+                lru[1] = (int64_t)ru.ru_utime.tv_usec;
+                lru[2] = (int64_t)ru.ru_stime.tv_sec;
+                lru[3] = (int64_t)ru.ru_stime.tv_usec;
+                lru[4] = (int64_t)(ru.ru_maxrss / 1024); /* macOS bytes -> Linux KB */
+            }
+#else
+            (void)who;
+#endif
+            ret = r3_mem_write(image, ru_va, lru, sizeof(lru)) ? 0 : -EFAULT;
+            break;
+        }
         case 99: /* sysinfo */
             ret = r3_sys_sysinfo(image, ctx->args[0], false);
             break;
+        case 100: /* times */ {
+            uint64_t tms_va = ctx->args[0];
+            int64_t ltms[4] = {1, 1, 0, 0};
+            if (tms_va != 0 && !r3_mem_write(image, tms_va, ltms, sizeof(ltms))) {
+                ret = -EFAULT;
+            } else {
+                ret = 100;
+            }
+            break;
+        }
         case 110: ret = (int64_t)getppid(); break;
         case 137: /* statfs */
         case 138: /* fstatfs */ {

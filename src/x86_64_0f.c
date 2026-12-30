@@ -573,6 +573,24 @@ int r3_exec_0f(R3_GuestImage *img, R3_X86_64_CPU *cpu, R3_Prefixes pfx,
         return 0;
     }
 
+    if (op2 == 0x50) { /* MOVMSKPS (no pfx) / MOVMSKPD (66) */
+        uint8_t modrm = 0;
+        if (!fetch_u8(img, cpu, &modrm)) return -1;
+        unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+        unsigned rm = (modrm & 7) | (pfx.rex_b ? 8 : 0);
+        uint64_t mask = 0;
+        if (pfx.op_size_16) {
+            if (cpu->xmm[rm][7] & 0x80) mask |= 1;
+            if (cpu->xmm[rm][15] & 0x80) mask |= 2;
+        } else {
+            for (int i = 0; i < 4; i++) {
+                if (cpu->xmm[rm][i * 4 + 3] & 0x80) mask |= (1ULL << i);
+            }
+        }
+        cpu->gpr[reg] = mask;
+        return 0;
+    }
+
     if (op2 == 0xEF || op2 == 0x57 || op2 == 0xEB || op2 == 0xDB || op2 == 0xDF) { /* PXOR/XORPS/POR/PAND/PANDN */
         uint8_t modrm = 0;
         if (!fetch_u8(img, cpu, &modrm)) return -1;

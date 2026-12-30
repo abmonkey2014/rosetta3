@@ -55,5 +55,9 @@ R3_JIT_STATS=1 rosetta3 --trace path/to/binary.elf [args...]
   - **GNU Coreutils / Text**: `find` (`findutils 4.9.0`), `grep`, `sed`, `sort`, `uniq`, `wc`, `cut`, `tr`, `sha256sum`, `md5sum`, `base64`, `file`
   - **Archives & Compression**: `7zz` (`23.01`), `zstd` (`1.5.6`), `lz4`, `tar` (`1.35`), `gzip`, `bzip2`, `xz`
 - **`ffmpeg 6.1.1` & `ffprobe 6.1.1` (`x86_64` dynamic `musl` ELF64)**: `lavfi` synthetic video/audio generation, `mjpeg` + `pcm_s16le` (AVI), `mpeg4` + `aac` (MP4), `libmp3lame` (MP3), `flac`, `png` (`scale` + `hflip` + `volume` filters), and `ffprobe -of json`
+- **Rust `x86_64-unknown-linux-musl` CLI Suite**:
+  - `hyperfine` (`1.18.0`: full shell-spawning calibration & benchmark runs)
+  - `dust` (`1.1.1`), `tokei` (`12.1.2`), `sd` (`1.0.0`), `hexyl` (`0.14.0`), `just` (`1.36.0`), `zoxide` (`0.9.6`), `bat` (`0.24.0`)
+- **Toybox `0.8.15` (`x86_64` & `AArch64` static ELFs)**: verified (`--version`, `uname -m`)
 - **`fastfetch` (`x86_64` dynamic `glibc` ELF64)**: runs live via `ld-linux-x86-64.so.2` with real host chip, uptime, and VM memory reporting
 - **`xeyes 1.3.1` (`x86_64` dynamic ELF64)**: runs live via `ld-musl-x86_64.so.1` + XQuartz
