@@ -818,6 +818,23 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
         case 284: /* eventfd */
             ret = r3_sys_eventfd((unsigned int)ctx->args[0], 0);
             break;
+        case 285: /* fallocate */ {
+            int fd = (int)ctx->args[0];
+            int mode = (int)ctx->args[1];
+            off_t off = (off_t)ctx->args[2];
+            off_t len = (off_t)ctx->args[3];
+            if (mode == 0 && off >= 0 && len >= 0) {
+                struct stat st;
+                if (fstat(fd, &st) == 0 && st.st_size < off + len) {
+                    ret = ftruncate(fd, off + len) < 0 ? r3_map_darwin_errno(errno) : 0;
+                } else {
+                    ret = 0;
+                }
+            } else {
+                ret = 0;
+            }
+            break;
+        }
         case 290: /* eventfd2 */
             ret = r3_sys_eventfd((unsigned int)ctx->args[0], (int)ctx->args[1]);
             break;
@@ -1152,6 +1169,30 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             if (out_len > 0 && !r3_mem_write(image, addr_va, lss, out_len)) { ret = -EFAULT; break; }
             if (!r3_mem_write_u32(image, len_va, (uint32_t)slen)) { ret = -EFAULT; break; }
             ret = 0;
+            break;
+        }
+        case 53: /* socketpair */ {
+#ifdef _WIN32
+            ret = -LINUX_ENOSYS;
+#else
+            int dom = (int)ctx->args[0];
+            int typ = (int)ctx->args[1] & 0xF;
+            int proto = (int)ctx->args[2];
+            int hdom = (dom == 1) ? AF_UNIX : ((dom == 10) ? AF_INET6 : dom);
+            int htyp = (typ == 5 /* SOCK_SEQPACKET */) ? SOCK_STREAM : typ;
+            int sv[2] = {-1, -1};
+            if (socketpair(hdom, htyp, proto, sv) < 0) {
+                ret = r3_map_darwin_errno(errno);
+            } else {
+                int32_t gsv[2] = {sv[0], sv[1]};
+                if (!r3_mem_write(image, ctx->args[3], gsv, sizeof(gsv))) {
+                    close(sv[0]); close(sv[1]);
+                    ret = -EFAULT;
+                } else {
+                    ret = 0;
+                }
+            }
+#endif
             break;
         }
         case 54: /* setsockopt */

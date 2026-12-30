@@ -753,6 +753,30 @@ int64_t r3_sys_execve(R3_GuestImage *image,
     }
 
     pid_t child_pid = 0;
+    if (is_elf && envp_va != 0) {
+        const char *sr = getenv("ROSETTA3_SYSROOT");
+        if ((!sr || !sr[0]) && image && !image->is_32bit && image->sysroot[0]) sr = image->sysroot;
+        const char *sr32 = getenv("ROSETTA3_SYSROOT32");
+        if ((!sr32 || !sr32[0]) && image && image->is_32bit && image->sysroot[0]) sr32 = image->sysroot;
+        const char *sr64 = getenv("ROSETTA3_SYSROOT_ARM64");
+        const char *nor2 = getenv("R3_NO_ROSETTA2");
+        const char *keys[4] = { "ROSETTA3_SYSROOT=", "ROSETTA3_SYSROOT32=", "ROSETTA3_SYSROOT_ARM64=", "R3_NO_ROSETTA2=" };
+        const char *vals[4] = { sr, sr32, sr64, nor2 };
+        for (int k = 0; k < 4; k++) {
+            if (!vals[k] || !vals[k][0] || envc >= 1023) continue;
+            size_t klen = strlen(keys[k]);
+            bool found = false;
+            for (int e = 0; e < envc; e++) {
+                if (guest_envp[e] && strncmp(guest_envp[e], keys[k], klen) == 0) { found = true; break; }
+            }
+            if (!found) {
+                char kv[1024];
+                snprintf(kv, sizeof(kv), "%s%s", keys[k], vals[k]);
+                guest_envp[envc++] = strdup(kv);
+                guest_envp[envc] = NULL;
+            }
+        }
+    }
     char **use_env = (envp_va != 0) ? guest_envp : environ;
     int sp_err = (strchr(spawn_path, '/') != NULL)
         ? posix_spawn(&child_pid, spawn_path, &fa, NULL, spawn_argv, use_env)

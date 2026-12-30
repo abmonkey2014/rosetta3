@@ -8,6 +8,9 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -84,6 +87,7 @@ static int add_segment_unlocked(R3_GuestImage *image,
     seg->size = size;
     seg->flags = flags;
     seg->host_mem = mem;
+    seg->is_host_mmap = false;
 
     if (out_host_mem) {
         *out_host_mem = mem;
@@ -163,7 +167,12 @@ static int munmap_unlocked(R3_GuestImage *image, uint64_t start, uint64_t end) {
         }
         if (seg.flags & PF_X) touched_exec = true;
         if (seg.vaddr >= start && seg_end <= end) {
+#ifndef _WIN32
+            if (seg.is_host_mmap) munmap(seg.host_mem, (size_t)seg.size);
+            else free(seg.host_mem);
+#else
             free(seg.host_mem);
+#endif
             continue;
         }
         if (seg.vaddr < start && seg_end > end) {
@@ -293,6 +302,40 @@ uint64_t r3_mem_alloc_anon(R3_GuestImage *image, size_t size, uint32_t flags) {
     }
     if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
     return rc == 0 ? addr : 0;
+}
+
+int r3_mem_map_shared_fd(R3_GuestImage *image, uint64_t vaddr, size_t size, uint32_t flags, int fd, int64_t offset, uint64_t *out_addr) {
+#ifdef _WIN32
+    (void)image; (void)vaddr; (void)size; (void)flags; (void)fd; (void)offset; (void)out_addr;
+    return -ENOTSUP;
+#else
+    if (!image || size == 0 || fd < 0) return -EINVAL;
+    uint64_t aligned_sz = align_up((uint64_t)size, R3_PAGE_SIZE);
+    int hprot = PROT_READ | ((flags & PF_W) ? PROT_WRITE : 0);
+    void *hptr = mmap(NULL, (size_t)aligned_sz, hprot, MAP_SHARED, fd, offset);
+    if (hptr == MAP_FAILED) return -errno;
+    if (image->lock_initialized) pthread_rwlock_wrlock(&image->mem_lock);
+    uint64_t addr = vaddr ? vaddr : image->mmap_cursor;
+    if (vaddr) munmap_unlocked(image, addr, addr + aligned_sz);
+    if (image->segment_count == image->segment_capacity) {
+        size_t new_cap = image->segment_capacity == 0 ? 32 : image->segment_capacity * 2;
+        R3_Segment *grown = realloc(image->segments, new_cap * sizeof(R3_Segment));
+        if (!grown) {
+            if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
+            munmap(hptr, (size_t)aligned_sz);
+            return -ENOMEM;
+        }
+        image->segments = grown;
+        image->segment_capacity = new_cap;
+    }
+    image->segments[image->segment_count++] = (R3_Segment){
+        .vaddr = addr, .size = aligned_sz, .flags = flags, .host_mem = (uint8_t *)hptr, .is_host_mmap = true
+    };
+    if (!vaddr) image->mmap_cursor += aligned_sz;
+    if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
+    if (out_addr) *out_addr = addr;
+    return 0;
+#endif
 }
 
 /* Translate a contiguous range when fully covered by a single segment (newest segment wins). */
@@ -1136,7 +1179,12 @@ void r3_elf_free(R3_GuestImage *image) {
         image->sig_lock_init = false;
     }
     for (size_t i = 0; i < image->segment_count; i++) {
+#ifndef _WIN32
+        if (image->segments[i].is_host_mmap) munmap(image->segments[i].host_mem, (size_t)image->segments[i].size);
+        else free(image->segments[i].host_mem);
+#else
         free(image->segments[i].host_mem);
+#endif
     }
     free(image->segments);
     free(image->phdrs);

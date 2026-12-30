@@ -478,14 +478,17 @@ int64_t r3_sys_mmap(R3_GuestImage *image,
     bool is_shared = (map_flags & 0x01 /* Linux MAP_SHARED */) != 0;
     bool is_fixed  = (map_flags & 0x10 /* Linux MAP_FIXED */) != 0;
     bool is_anon   = (map_flags & 0x20 /* Linux MAP_ANONYMOUS */) != 0;
-    if (is_shared && !is_anon && fd >= 0 && (prot & 0x2 /* PROT_WRITE */)) {
-        return -95; /* -LINUX_EOPNOTSUPP: prevent silent data loss on unbacked writable shared file writes */
-    }
     if (is_fixed && (addr == 0 || (addr & 4095ULL) != 0)) {
         return -LINUX_EINVAL;
     }
     uint64_t aligned_len = (length + 4095ULL) & ~4095ULL;
     uint32_t flags = r3_prot_to_pf(prot);
+    if (is_shared && !is_anon && fd >= 0) {
+        uint64_t out_addr = 0;
+        int src = r3_mem_map_shared_fd(image, is_fixed ? addr : 0, (size_t)aligned_len, flags, (int)fd, (off_t)offset, &out_addr);
+        if (src == 0) return (int64_t)out_addr;
+        if (prot & 0x2 /* PROT_WRITE */) return r3_map_darwin_errno(-src);
+    }
     uint32_t init_flags = (!is_anon && fd >= 0) ? (flags | PF_W) : flags;
 
     uint64_t map_addr = 0;

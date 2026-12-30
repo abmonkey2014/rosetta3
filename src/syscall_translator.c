@@ -123,10 +123,21 @@ void r3_resolve_guest_path(const R3_GuestImage *image, const char *guest_path, c
         snprintf(out, out_sz, "%s", image->exe_path);
         return;
     }
+    if (strcmp(guest_path, "/dev/shm") == 0) {
+        mkdir("/tmp/r3_shm", 0777);
+        snprintf(out, out_sz, "/tmp/r3_shm");
+        return;
+    }
+    if (strncmp(guest_path, "/dev/shm/", 9) == 0) {
+        mkdir("/tmp/r3_shm", 0777);
+        snprintf(out, out_sz, "/tmp/r3_shm/%s", guest_path + 9);
+        return;
+    }
     if (image && image->sysroot[0] != '\0' &&
         (strncmp(guest_path, "/lib/", 5) == 0 ||
          strncmp(guest_path, "/lib32/", 7) == 0 ||
          strncmp(guest_path, "/lib64/", 7) == 0 ||
+         strncmp(guest_path, "/usr/bin/", 9) == 0 ||
          strncmp(guest_path, "/usr/lib/", 9) == 0 ||
          strncmp(guest_path, "/usr/lib32/", 11) == 0 ||
          strncmp(guest_path, "/usr/lib64/", 11) == 0 ||

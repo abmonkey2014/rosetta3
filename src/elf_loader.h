@@ -146,6 +146,7 @@ typedef struct {
     uint64_t size;
     uint32_t flags;
     uint8_t *host_mem;
+    bool     is_host_mmap;
 } R3_Segment;
 
 /* GDT / TLS user_desc slot for 32-bit i386 set_thread_area / GS/FS segments */
@@ -240,6 +241,7 @@ bool r3_mem_write_u64(R3_GuestImage *image, uint64_t vaddr, uint64_t val);
 
 /* Add an anonymous memory region (used by brk/mmap/stack/clone). */
 int r3_mem_map_anon(R3_GuestImage *image, uint64_t vaddr, size_t size, uint32_t flags);
+int r3_mem_map_shared_fd(R3_GuestImage *image, uint64_t vaddr, size_t size, uint32_t flags, int fd, int64_t offset, uint64_t *out_addr);
 
 /* Unmap a guest memory range (real munmap + JIT epoch invalidation). */
 int r3_mem_munmap(R3_GuestImage *image, uint64_t vaddr, size_t size);
