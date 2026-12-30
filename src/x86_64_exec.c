@@ -1153,6 +1153,8 @@ static int exec_step_inner(R3_GuestImage *img,
                     if (cf) cpu->rflags |= R3_CF;
                 }
                 if (!write_rm(img, cpu, is_reg, rm_reg, addr, sz, pfx.has_rex, val)) return -1;
+            } else if (sz == 4 && is_reg) {
+                cpu->gpr[rm_reg] &= 0xFFFFFFFFULL;
             }
             return 0;
         }
@@ -1740,7 +1742,7 @@ static int exec_step_inner(R3_GuestImage *img,
                     else if (!r3_mem_read(img, addr, &fb, 4)) return -1;
                     a = fa; b = fb;
                 }
-                cpu->rflags &= ~(R3_ZF | R3_PF | R3_CF | R3_OF | R3_SF);
+                cpu->rflags &= ~(R3_ZF | R3_PF | R3_CF | R3_OF | R3_SF | R3_AF);
                 if (isnan(a) || isnan(b)) cpu->rflags |= R3_ZF | R3_PF | R3_CF;
                 else if (a == b) cpu->rflags |= R3_ZF;
                 else if (a < b) cpu->rflags |= R3_CF;
@@ -1790,7 +1792,7 @@ static int exec_step_inner(R3_GuestImage *img,
                 unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
                 bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
                 if (!decode_modrm_ea(img, cpu, &pfx, modrm, &is_reg, &rm_reg, &addr)) return -1;
-                if (pfx.repne) { /* SD (double) */
+                if (pfx.repne) { /* 0xF2: SD (scalar double, low 64 bits) */
                     double a = 0, b = 0;
                     memcpy(&a, cpu->xmm[reg], 8);
                     if (is_reg) memcpy(&b, cpu->xmm[rm_reg], 8);
@@ -1806,7 +1808,7 @@ static int exec_step_inner(R3_GuestImage *img,
                         else a = sqrt(b);
                         memcpy(cpu->xmm[reg], &a, 8);
                     }
-                } else { /* SS (float) */
+                } else if (pfx.rep) { /* 0xF3: SS (scalar single, low 32 bits) */
                     float a = 0, b = 0;
                     memcpy(&a, cpu->xmm[reg], 4);
                     if (is_reg) memcpy(&b, cpu->xmm[rm_reg], 4);
@@ -1821,6 +1823,46 @@ static int exec_step_inner(R3_GuestImage *img,
                         else if (op2 == 0x5F) a = (a > b) ? a : b;
                         else a = sqrtf(b);
                         memcpy(cpu->xmm[reg], &a, 4);
+                    }
+                } else if (pfx.op_size_16) { /* 0x66: PD (packed double, 2 lanes) */
+                    double a[2] = {0}, b[2] = {0};
+                    memcpy(a, cpu->xmm[reg], 16);
+                    if (is_reg) memcpy(b, cpu->xmm[rm_reg], 16);
+                    else if (!r3_mem_read(img, addr, b, 16)) return -1;
+                    if (op2 == 0x5A) { /* CVTPD2PS */
+                        float out[4] = { (float)b[0], (float)b[1], 0.0f, 0.0f };
+                        memcpy(cpu->xmm[reg], out, 16);
+                    } else {
+                        for (int i = 0; i < 2; i++) {
+                            if (op2 == 0x58) a[i] += b[i];
+                            else if (op2 == 0x5C) a[i] -= b[i];
+                            else if (op2 == 0x59) a[i] *= b[i];
+                            else if (op2 == 0x5E) a[i] /= b[i];
+                            else if (op2 == 0x5D) a[i] = (a[i] < b[i]) ? a[i] : b[i];
+                            else if (op2 == 0x5F) a[i] = (a[i] > b[i]) ? a[i] : b[i];
+                            else a[i] = sqrt(b[i]);
+                        }
+                        memcpy(cpu->xmm[reg], a, 16);
+                    }
+                } else { /* No prefix: PS (packed single, 4 lanes) */
+                    float a[4] = {0}, b[4] = {0};
+                    memcpy(a, cpu->xmm[reg], 16);
+                    if (is_reg) memcpy(b, cpu->xmm[rm_reg], 16);
+                    else if (!r3_mem_read(img, addr, b, 16)) return -1;
+                    if (op2 == 0x5A) { /* CVTPS2PD */
+                        double out[2] = { (double)b[0], (double)b[1] };
+                        memcpy(cpu->xmm[reg], out, 16);
+                    } else {
+                        for (int i = 0; i < 4; i++) {
+                            if (op2 == 0x58) a[i] += b[i];
+                            else if (op2 == 0x5C) a[i] -= b[i];
+                            else if (op2 == 0x59) a[i] *= b[i];
+                            else if (op2 == 0x5E) a[i] /= b[i];
+                            else if (op2 == 0x5D) a[i] = (a[i] < b[i]) ? a[i] : b[i];
+                            else if (op2 == 0x5F) a[i] = (a[i] > b[i]) ? a[i] : b[i];
+                            else a[i] = sqrtf(b[i]);
+                        }
+                        memcpy(cpu->xmm[reg], a, 16);
                     }
                 }
                 return 0;

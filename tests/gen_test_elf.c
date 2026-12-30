@@ -858,6 +858,34 @@ static void generate_x86_fixes_test(const char *out_dir) {
     code[p++] = 0x85; code[p++] = 0xC0;
     code[p++] = 0x75; size_t fail7 = p++;
 
+    /* 8. 32-bit shift by CL=0 clears upper 32 bits: mov rax, -1; xor ecx, ecx; shl eax, cl; shr rax, 32; test eax, eax; jnz fail */
+    emit_mov_r64_imm64(code, &p, 0, ~0ULL);
+    code[p++] = 0x31; code[p++] = 0xC9;
+    code[p++] = 0xD3; code[p++] = 0xE0; /* shl eax, cl */
+    code[p++] = 0x48; code[p++] = 0xC1; code[p++] = 0xE8; code[p++] = 0x20;
+    code[p++] = 0x85; code[p++] = 0xC0;
+    code[p++] = 0x75; size_t fail8 = p++;
+
+    /* 9. ADDPS (4 lanes) + ADDPD (2 lanes) + UCOMISD clears AF:
+     *    Set xmm0 = [1.0f, 2.0f, 3.0f, 4.0f] via movups [rip+...]; addps xmm0, xmm0; pshufd xmm1, xmm0, 0xFF; cvttss2si eax, xmm1; cmp eax, 8; jne fail */
+    code[p++] = 0x0F; code[p++] = 0x10; code[p++] = 0x05; /* movups xmm0, [rip+disp] -> 0x401860 */
+    int32_t vec_disp = (int32_t)(0x401860ULL - (0x401000ULL + p + 4));
+    memcpy(code + p, &vec_disp, 4); p += 4;
+    code[p++] = 0x0F; code[p++] = 0x58; code[p++] = 0xC0; /* addps xmm0, xmm0 */
+    code[p++] = 0x66; code[p++] = 0x0F; code[p++] = 0x70; code[p++] = 0xC8; code[p++] = 0xFF; /* pshufd xmm1, xmm0, 0xFF (lane 3 = 8.0f) */
+    code[p++] = 0xF3; code[p++] = 0x0F; code[p++] = 0x2C; code[p++] = 0xC1; /* cvttss2si eax, xmm1 */
+    code[p++] = 0x83; code[p++] = 0xF8; code[p++] = 0x08;
+    code[p++] = 0x75; size_t fail9 = p++;
+
+    /* ADDPD (2 lanes) + UCOMISD AF=0: mov eax, 0x0F; add eax, 1 (sets AF); ucomisd xmm0, xmm0; pushf; pop rax; test eax, 0x10; jnz fail */
+    emit_mov_r32_imm32(code, &p, 0, 0x0FU);
+    code[p++] = 0x83; code[p++] = 0xC0; code[p++] = 0x01; /* add eax, 1 (AF=1) */
+    code[p++] = 0x66; code[p++] = 0x0F; code[p++] = 0x2E; code[p++] = 0xC0; /* ucomisd xmm0, xmm0 */
+    code[p++] = 0x9C; /* pushf */
+    code[p++] = 0x58; /* pop rax */
+    code[p++] = 0xA9; uint32_t af_bit = 0x10U; memcpy(code + p, &af_bit, 4); p += 4;
+    code[p++] = 0x75; size_t fail10 = p++;
+
     /* pass: write(1, ok_msg, len); exit_group(0) */
     emit_mov_r32_imm32(code, &p, 0, 1);
     emit_mov_r32_imm32(code, &p, 7, 1);
@@ -877,11 +905,19 @@ static void generate_x86_fixes_test(const char *out_dir) {
     code[fail5] = (uint8_t)(fail_pc - (fail5 + 1));
     code[fail6] = (uint8_t)(fail_pc - (fail6 + 1));
     code[fail7] = (uint8_t)(fail_pc - (fail7 + 1));
+    code[fail8] = (uint8_t)(fail_pc - (fail8 + 1));
+    code[fail9] = (uint8_t)(fail_pc - (fail9 + 1));
+    code[fail10] = (uint8_t)(fail_pc - (fail10 + 1));
     emit_mov_r32_imm32(code, &p, 0, 231);
     emit_mov_r32_imm32(code, &p, 7, 1);
     emit_syscall(code, &p);
 
-    emit_elf64_x86_64(path, code, p, (const uint8_t *)ok_msg, sizeof(ok_msg) - 1);
+    uint8_t rodata[0x80];
+    memset(rodata, 0, sizeof(rodata));
+    memcpy(rodata, ok_msg, sizeof(ok_msg) - 1);
+    float vec[4] = { 1.0f, 2.0f, 3.0f, 4.0f };
+    memcpy(rodata + 0x60, vec, 16);
+    emit_elf64_x86_64(path, code, p, rodata, sizeof(rodata));
 }
 
 int main(int argc, char **argv) {
