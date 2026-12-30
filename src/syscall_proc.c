@@ -153,6 +153,65 @@ int64_t r3_sys_futex(R3_GuestImage *image,
         return (int64_t)woken;
     }
 
+    if (cmd == 5 /* LINUX_FUTEX_WAKE_OP */) {
+        uint32_t max_wake2 = (uint32_t)timeout_or_val2;
+        uint32_t op_raw  = (val3 >> 28) & 0xF;
+        uint32_t cmp     = (val3 >> 24) & 0xF;
+        int32_t  oparg   = ((int32_t)(val3 << 8)) >> 20;
+        int32_t  cmparg  = ((int32_t)(val3 << 20)) >> 20;
+        if (op_raw & 0x8) oparg = (int32_t)(1U << (oparg & 31));
+        pthread_mutex_lock(&g_futex_mutex);
+        uint32_t oldval = 0;
+        if (!r3_mem_read_u32(image, uaddr2, &oldval)) {
+            pthread_mutex_unlock(&g_futex_mutex);
+            return -EFAULT;
+        }
+        uint32_t newval = oldval;
+        switch (op_raw & 0x7) {
+            case 0: newval = (uint32_t)oparg; break;            /* FUTEX_OP_SET */
+            case 1: newval = oldval + (uint32_t)oparg; break;   /* FUTEX_OP_ADD */
+            case 2: newval = oldval | (uint32_t)oparg; break;   /* FUTEX_OP_OR */
+            case 3: newval = oldval & ~(uint32_t)oparg; break;  /* FUTEX_OP_ANDN */
+            case 4: newval = oldval ^ (uint32_t)oparg; break;   /* FUTEX_OP_XOR */
+            default: break;
+        }
+        if (!r3_mem_write_u32(image, uaddr2, newval)) {
+            pthread_mutex_unlock(&g_futex_mutex);
+            return -EFAULT;
+        }
+        uint32_t woken = 0;
+        for (R3_FutexWaiter *w = g_futex_head; w && woken < val; w = w->next) {
+            if (w->image == image && w->uaddr == uaddr && !w->woken) {
+                w->woken = true;
+                pthread_cond_signal(&w->cond);
+                woken++;
+            }
+        }
+        bool cond_ok = false;
+        switch (cmp) {
+            case 0: cond_ok = ((int32_t)oldval == cmparg); break; /* EQ */
+            case 1: cond_ok = ((int32_t)oldval != cmparg); break; /* NE */
+            case 2: cond_ok = ((int32_t)oldval <  cmparg); break; /* LT */
+            case 3: cond_ok = ((int32_t)oldval <= cmparg); break; /* LE */
+            case 4: cond_ok = ((int32_t)oldval >  cmparg); break; /* GT */
+            case 5: cond_ok = ((int32_t)oldval >= cmparg); break; /* GE */
+            default: break;
+        }
+        if (cond_ok) {
+            uint32_t woken2 = 0;
+            for (R3_FutexWaiter *w = g_futex_head; w && woken2 < max_wake2; w = w->next) {
+                if (w->image == image && w->uaddr == uaddr2 && !w->woken) {
+                    w->woken = true;
+                    pthread_cond_signal(&w->cond);
+                    woken2++;
+                    woken++;
+                }
+            }
+        }
+        pthread_mutex_unlock(&g_futex_mutex);
+        return (int64_t)woken;
+    }
+
     if (cmd == LINUX_FUTEX_REQUEUE || cmd == LINUX_FUTEX_CMP_REQUEUE) {
         uint32_t max_requeue = (uint32_t)timeout_or_val2;
         /* Lock order invariant: g_futex_mutex -> image->mem_lock (never acquire g_futex_mutex under mem_lock). */

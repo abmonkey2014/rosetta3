@@ -61,3 +61,5 @@ R3_JIT_STATS=1 rosetta3 --trace path/to/binary.elf [args...]
 - **Toybox `0.8.15` (`x86_64` & `AArch64` static ELFs)**: verified (`--version`, `uname -m`)
 - **`fastfetch` (`x86_64` dynamic `glibc` ELF64)**: runs live via `ld-linux-x86-64.so.2` with real host chip, uptime, and VM memory reporting
 - **`xeyes 1.3.1` (`x86_64` dynamic ELF64)**: runs live via `ld-musl-x86_64.so.1` + XQuartz
+- **KDE Applications `24.02.2` (`x86_64` dynamic Qt6 / KF6 `musl` ELF64 via Alpine 3.20 `APKINDEX` sysroot)**:
+  - `kcolorchooser 24.02.2` (live XQuartz X11 window + `--version`), `kdialog 24.02.2`, `kfind 24.02.2`, `kmag 24.02.2`, `kwrite 24.02.2`, `kolourpaint 24.02.2`, `gwenview 24.02.2`, and `kdf` (`--help`)

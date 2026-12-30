@@ -1124,7 +1124,36 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             break;
         }
         case 51: /* getsockname */
-        case 52: /* getpeername */
+        case 52: /* getpeername */ {
+            int fd = (int)ctx->args[0];
+            uint64_t addr_va = ctx->args[1];
+            uint64_t len_va  = ctx->args[2];
+            uint32_t ulen = 0;
+            if (!r3_mem_read_u32(image, len_va, &ulen)) { ret = -EFAULT; break; }
+            struct sockaddr_storage ss;
+            memset(&ss, 0, sizeof(ss));
+            socklen_t slen = sizeof(ss);
+            int r = (ctx->number == 51)
+                ? getsockname(fd, (struct sockaddr *)&ss, &slen)
+                : getpeername(fd, (struct sockaddr *)&ss, &slen);
+            if (r < 0) { ret = r3_map_darwin_errno(errno); break; }
+            uint8_t lss[128];
+            memset(lss, 0, sizeof(lss));
+            uint16_t lfam = (uint16_t)ss.ss_family;
+            size_t copy_len = (slen > 0 && (size_t)slen > sizeof(lss)) ? sizeof(lss) : (slen > 0 ? (size_t)slen : 0);
+            memcpy(lss, &ss, copy_len);
+#ifndef _WIN32
+            if (ss.ss_family == AF_INET6) lfam = 10; /* Linux AF_INET6 */
+            if (copy_len >= sizeof(lfam)) memcpy(lss, &lfam, sizeof(lfam)); /* overwrite Darwin (len, family) with Linux uint16_t sa_family */
+#else
+            (void)lfam;
+#endif
+            uint32_t out_len = ulen < (uint32_t)copy_len ? ulen : (uint32_t)copy_len;
+            if (out_len > 0 && !r3_mem_write(image, addr_va, lss, out_len)) { ret = -EFAULT; break; }
+            if (!r3_mem_write_u32(image, len_va, (uint32_t)slen)) { ret = -EFAULT; break; }
+            ret = 0;
+            break;
+        }
         case 54: /* setsockopt */
         case 55: /* getsockopt */
             ret = 0;

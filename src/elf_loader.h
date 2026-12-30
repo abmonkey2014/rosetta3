@@ -194,6 +194,7 @@ typedef struct {
     R3_Segment *segments;
     size_t segment_count;
     size_t segment_capacity;
+    atomic_size_t last_seg_hint;
 
     /* Optional Windows PE import table (non-NULL when loaded from a .exe) */
     void *pe_imports;

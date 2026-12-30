@@ -246,9 +246,14 @@ static BOOL isELFMagicAtPath(NSString *path) {
     const char *hostTermVer  = getenv("TERM_PROGRAM_VERSION");
     const char *hostColor    = getenv("COLORTERM");
     const char *hostLang     = getenv("LANG");
+    const char *hostQtPlat   = getenv("QT_QPA_PLATFORM");
+    const char *hostXdgRt    = getenv("XDG_RUNTIME_DIR");
+    const char *hostDbus     = getenv("DBUS_SESSION_BUS_ADDRESS");
+    const char *hostXauth    = getenv("XAUTHORITY");
     char displayEnv[256] = {0}, shellEnv[256] = {0}, userEnv[128] = {0}, homeEnv[512] = {0}, termEnv[128] = {0};
     char termProgEnv[128] = {0}, termVerEnv[128] = {0}, colorEnv[128] = {0}, langEnv[128] = {0};
-    const char *envp[16];
+    char qtPlatEnv[128] = {0}, xdgRtEnv[256] = {0}, dbusEnv[256] = {0}, xauthEnv[512] = {0};
+    const char *envp[24];
     int envIdx = 0;
     snprintf(termEnv, sizeof(termEnv), "TERM=%s", (hostTerm && hostTerm[0]) ? hostTerm : "xterm-256color");
     envp[envIdx++] = termEnv;
@@ -260,6 +265,10 @@ static BOOL isELFMagicAtPath(NSString *path) {
     if (hostTermVer && hostTermVer[0])   { snprintf(termVerEnv, sizeof(termVerEnv), "TERM_PROGRAM_VERSION=%s", hostTermVer); envp[envIdx++] = termVerEnv; }
     if (hostColor && hostColor[0])       { snprintf(colorEnv, sizeof(colorEnv), "COLORTERM=%s", hostColor); envp[envIdx++] = colorEnv; }
     if (hostLang && hostLang[0])         { snprintf(langEnv, sizeof(langEnv), "LANG=%s", hostLang); envp[envIdx++] = langEnv; }
+    if (hostQtPlat && hostQtPlat[0])     { snprintf(qtPlatEnv, sizeof(qtPlatEnv), "QT_QPA_PLATFORM=%s", hostQtPlat); envp[envIdx++] = qtPlatEnv; }
+    if (hostXdgRt && hostXdgRt[0])       { snprintf(xdgRtEnv, sizeof(xdgRtEnv), "XDG_RUNTIME_DIR=%s", hostXdgRt); envp[envIdx++] = xdgRtEnv; }
+    if (hostDbus && hostDbus[0])         { snprintf(dbusEnv, sizeof(dbusEnv), "DBUS_SESSION_BUS_ADDRESS=%s", hostDbus); envp[envIdx++] = dbusEnv; }
+    if (hostXauth && hostXauth[0])       { snprintf(xauthEnv, sizeof(xauthEnv), "XAUTHORITY=%s", hostXauth); envp[envIdx++] = xauthEnv; }
     if (hostDisplay && hostDisplay[0] != '\0') {
         snprintf(displayEnv, sizeof(displayEnv), "DISPLAY=%s", hostDisplay);
         envp[envIdx++] = displayEnv;

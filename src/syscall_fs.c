@@ -478,8 +478,8 @@ int64_t r3_sys_mmap(R3_GuestImage *image,
     bool is_shared = (map_flags & 0x01 /* Linux MAP_SHARED */) != 0;
     bool is_fixed  = (map_flags & 0x10 /* Linux MAP_FIXED */) != 0;
     bool is_anon   = (map_flags & 0x20 /* Linux MAP_ANONYMOUS */) != 0;
-    if (is_shared && !is_anon && fd >= 0) {
-        return -95; /* -LINUX_EOPNOTSUPP: prevent silent data loss on unbacked shared file writes */
+    if (is_shared && !is_anon && fd >= 0 && (prot & 0x2 /* PROT_WRITE */)) {
+        return -95; /* -LINUX_EOPNOTSUPP: prevent silent data loss on unbacked writable shared file writes */
     }
     if (is_fixed && (addr == 0 || (addr & 4095ULL) != 0)) {
         return -LINUX_EINVAL;
@@ -826,7 +826,10 @@ int64_t r3_sys_uname(R3_GuestImage *image, uint64_t buf_addr, const char *machin
     struct linux_utsname uts;
     memset(&uts, 0, sizeof(uts));
     snprintf(uts.sysname, sizeof(uts.sysname), "Linux");
-    snprintf(uts.nodename, sizeof(uts.nodename), "rosetta3-macos");
+    if (gethostname(uts.nodename, sizeof(uts.nodename) - 1) != 0 || uts.nodename[0] == '\0') {
+        snprintf(uts.nodename, sizeof(uts.nodename), "rosetta3-macos");
+    }
+    uts.nodename[sizeof(uts.nodename) - 1] = '\0';
     snprintf(uts.release, sizeof(uts.release), "6.6.0-rosetta3");
     snprintf(uts.version, sizeof(uts.version), "#1 SMP Rosetta3 ELF Translator on macOS");
     snprintf(uts.machine, sizeof(uts.machine), "%s", machine);

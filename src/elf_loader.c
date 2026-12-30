@@ -153,6 +153,7 @@ static int munmap_unlocked(R3_GuestImage *image, uint64_t start, uint64_t end) {
     }
 
     size_t out_i = 0;
+    bool touched_exec = false;
     for (size_t i = 0; i < orig_count; i++) {
         R3_Segment seg = image->segments[i];
         uint64_t seg_end = seg.vaddr + seg.size;
@@ -160,6 +161,7 @@ static int munmap_unlocked(R3_GuestImage *image, uint64_t start, uint64_t end) {
             image->segments[out_i++] = seg;
             continue;
         }
+        if (seg.flags & PF_X) touched_exec = true;
         if (seg.vaddr >= start && seg_end <= end) {
             free(seg.host_mem);
             continue;
@@ -186,7 +188,7 @@ static int munmap_unlocked(R3_GuestImage *image, uint64_t start, uint64_t end) {
     }
     free(splits);
     image->segment_count = out_i;
-    atomic_fetch_add(&image->jit_epoch, 1);
+    if (touched_exec) atomic_fetch_add(&image->jit_epoch, 1);
     return 0;
 }
 
@@ -234,12 +236,14 @@ int r3_mem_mprotect(R3_GuestImage *image, uint64_t vaddr, size_t size, uint32_t 
     if (image->lock_initialized) pthread_rwlock_wrlock(&image->mem_lock);
     size_t orig_count = image->segment_count;
     int rc = 0;
+    bool touched_exec = false;
     for (size_t i = 0; i < orig_count; i++) {
         uint64_t seg_vaddr = image->segments[i].vaddr;
         uint64_t seg_size  = image->segments[i].size;
         uint64_t seg_end   = seg_vaddr + seg_size;
         uint32_t old_flags = image->segments[i].flags;
         if (seg_end <= start || seg_vaddr >= end) continue;
+        if ((old_flags & PF_X) || (flags & PF_X)) touched_exec = true;
         if (seg_vaddr >= start && seg_end <= end) {
             image->segments[i].flags = flags;
             continue;
@@ -273,7 +277,7 @@ int r3_mem_mprotect(R3_GuestImage *image, uint64_t vaddr, size_t size, uint32_t 
             image->segments[i].size = rem;
         }
     }
-    atomic_fetch_add(&image->jit_epoch, 1);
+    if (touched_exec) atomic_fetch_add(&image->jit_epoch, 1);
     if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
     return rc;
 }
@@ -299,10 +303,21 @@ uint8_t *r3_mem_translate(R3_GuestImage *image, uint64_t vaddr, size_t len, bool
 
     uint8_t *result = NULL;
     if (image->lock_initialized) pthread_rwlock_rdlock(&image->mem_lock);
+    size_t hint = atomic_load_explicit(&image->last_seg_hint, memory_order_relaxed);
+    if (hint < image->segment_count) {
+        R3_Segment *hseg = &image->segments[hint];
+        if (vaddr >= hseg->vaddr && vaddr + len <= hseg->vaddr + hseg->size) {
+            bool allowed = write_access ? ((hseg->flags & PF_W) != 0) : ((hseg->flags & (PF_R | PF_X)) != 0);
+            if (allowed) result = hseg->host_mem + (vaddr - hseg->vaddr);
+            if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
+            return result;
+        }
+    }
     for (size_t idx = image->segment_count; idx > 0; idx--) {
         R3_Segment *seg = &image->segments[idx - 1];
         uint64_t seg_end = seg->vaddr + seg->size;
         if (vaddr >= seg->vaddr && vaddr + len <= seg_end) {
+            atomic_store_explicit(&image->last_seg_hint, idx - 1, memory_order_relaxed);
             bool allowed = write_access
                 ? ((seg->flags & PF_W) != 0)
                 : ((seg->flags & (PF_R | PF_X)) != 0);
@@ -374,10 +389,26 @@ bool r3_mem_write(R3_GuestImage *image, uint64_t vaddr, const void *src, size_t 
 
     if (image->lock_initialized) pthread_rwlock_rdlock(&image->mem_lock);
     bool wrote_exec = false;
+    size_t hint = atomic_load_explicit(&image->last_seg_hint, memory_order_relaxed);
+    if (hint < image->segment_count) {
+        R3_Segment *hseg = &image->segments[hint];
+        if (vaddr >= hseg->vaddr && vaddr + len <= hseg->vaddr + hseg->size) {
+            if (hseg->flags & PF_W) {
+                memcpy(hseg->host_mem + (vaddr - hseg->vaddr), src, len);
+                if (hseg->flags & PF_X) wrote_exec = true;
+                if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
+                if (wrote_exec) atomic_fetch_add(&image->jit_epoch, 1);
+                return true;
+            }
+            if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
+            return false;
+        }
+    }
     for (size_t idx = image->segment_count; idx > 0; idx--) {
         R3_Segment *seg = &image->segments[idx - 1];
         uint64_t seg_end = seg->vaddr + seg->size;
         if (vaddr >= seg->vaddr && vaddr + len <= seg_end) {
+            atomic_store_explicit(&image->last_seg_hint, idx - 1, memory_order_relaxed);
             if (seg->flags & PF_W) {
                 memcpy(seg->host_mem + (vaddr - seg->vaddr), src, len);
                 if (seg->flags & PF_X) wrote_exec = true;
