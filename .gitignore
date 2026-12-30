@@ -1,0 +1,12 @@
+build/
+*.o
+*.dSYM/
+*.apk
+*.deb
+.DS_Store
+tests/sysroot/
+tests/sysroot32/
+tests/sysroot_arm64/
+tests/sysroot_glibc/
+tests/gui-test/
+tests/bin/
