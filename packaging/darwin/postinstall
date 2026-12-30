@@ -6,11 +6,35 @@ USER_HOME=$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | a
 [ -z "$USER_HOME" ] && USER_HOME="/Users/$CONSOLE_USER"
 
 # Register Rosetta3.app with LaunchServices as default .elf handler
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/Rosetta3.app" || true
+for APP_PATH in "/Applications/Rosetta3.app" "$USER_HOME/Applications/Rosetta3.app"; do
+    if [ -d "$APP_PATH" ]; then
+        codesign --force --deep --entitlements "/usr/local/share/rosetta3/entitlements.plist" --sign - "$APP_PATH" 2>/dev/null || true
+        /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_PATH" || true
+    fi
+done
 
-# Ad-hoc sign with MAP_JIT entitlements
+# Ad-hoc sign binaries with MAP_JIT entitlements
 codesign --force --entitlements "/usr/local/share/rosetta3/entitlements.plist" --sign - "/usr/local/bin/rosetta3" "/usr/local/bin/rosetta3-watcher" "/usr/local/lib/librosetta3_hook.dylib" 2>/dev/null || true
-codesign --force --deep --entitlements "/usr/local/share/rosetta3/entitlements.plist" --sign - "/Applications/Rosetta3.app" 2>/dev/null || true
+
+# Install matching XQuartz for this macOS version if not already installed
+if [ ! -d "/Applications/Utilities/XQuartz.app" ]; then
+    XQ_DIR="/usr/local/share/rosetta3/xquartz"
+    OS_VER=$(sw_vers -productVersion 2>/dev/null || echo "14.0")
+    OS_MAJ=$(echo "$OS_VER" | awk -F. '{print ($1+0)}')
+    OS_MIN=$(echo "$OS_VER" | awk -F. '{print ($2+0)}')
+    XQ_PKG=""
+    if [ "$OS_MAJ" -ge 11 ] || { [ "$OS_MAJ" -eq 10 ] && [ "$OS_MIN" -ge 13 ]; }; then
+        XQ_PKG="$XQ_DIR/XQuartz-2.8.8.pkg"
+    elif [ "$OS_MAJ" -eq 10 ] && [ "$OS_MIN" -ge 9 ]; then
+        XQ_PKG="$XQ_DIR/XQuartz-2.8.5.pkg"
+    else
+        XQ_PKG="$XQ_DIR/XQuartz-2.7.11.pkg"
+    fi
+    if [ -f "$XQ_PKG" ]; then
+        echo "Rosetta3 postinstall: installing $(basename "$XQ_PKG") for macOS $OS_VER..."
+        /usr/sbin/installer -pkg "$XQ_PKG" -target / || true
+    fi
+fi
 
 # Install & load LaunchAgent for the console user
 PLIST_DIR="$USER_HOME/Library/LaunchAgents"

@@ -10,3 +10,4 @@ tests/sysroot_arm64/
 tests/sysroot_glibc/
 tests/gui-test/
 tests/bin/
+packaging/darwin/xquartz/

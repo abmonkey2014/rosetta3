@@ -67,6 +67,18 @@ static int build_darwin_pkg(NSString *root, NSString *version) {
         if (!copy_item(src, dst)) return 1;
     }
 
+    /* Bundle versioned XQuartz installers (if present in packaging/darwin/xquartz) */
+    NSString *xqSrcDir = [root stringByAppendingPathComponent:@"packaging/darwin/xquartz"];
+    NSArray<NSString *> *xqItems = [fm contentsOfDirectoryAtPath:xqSrcDir error:nil];
+    for (NSString *item in xqItems) {
+        if ([item hasSuffix:@".pkg"]) {
+            NSString *src = [xqSrcDir stringByAppendingPathComponent:item];
+            NSString *dst = [pkgRoot stringByAppendingPathComponent:
+                [@"usr/local/share/rosetta3/xquartz" stringByAppendingPathComponent:item]];
+            if (!copy_item(src, dst)) return 1;
+        }
+    }
+
     NSString *entitlements = [root stringByAppendingPathComponent:@"entitlements.plist"];
     NSArray<NSString *> *signTargets = @[
         [pkgRoot stringByAppendingPathComponent:@"usr/local/bin/rosetta3"],
@@ -88,14 +100,34 @@ static int build_darwin_pkg(NSString *root, NSString *version) {
     NSString *postinstall = [root stringByAppendingPathComponent:@"packaging/darwin/postinstall"];
     chmod(postinstall.UTF8String, 0755);
 
-    if (run_tool(@"/usr/bin/pkgbuild", @[
-            @"--root", pkgRoot,
-            @"--scripts", [root stringByAppendingPathComponent:@"packaging/darwin"],
-            @"--identifier", @"org.rosetta3.pkg",
-            @"--version", version,
-            @"--install-location", @"/",
-            compPkg
-        ], root) != 0) {
+    NSString *compPlist = [buildDir stringByAppendingPathComponent:@"components.plist"];
+    [fm removeItemAtPath:compPlist error:nil];
+    if (run_tool(@"/usr/bin/pkgbuild", @[@"--analyze", @"--root", pkgRoot, compPlist], root) == 0 &&
+        [fm fileExistsAtPath:compPlist]) {
+        NSMutableArray *arr = [NSMutableArray arrayWithContentsOfFile:compPlist];
+        for (NSUInteger i = 0; i < arr.count; i++) {
+            if ([arr[i] isKindOfClass:[NSDictionary class]]) {
+                NSMutableDictionary *d = [arr[i] mutableCopy];
+                d[@"BundleIsRelocatable"] = @NO;
+                arr[i] = d;
+            }
+        }
+        [arr writeToFile:compPlist atomically:YES];
+    }
+
+    NSMutableArray<NSString *> *pkgbuildArgs = [@[
+        @"--root", pkgRoot,
+        @"--scripts", [root stringByAppendingPathComponent:@"packaging/darwin"],
+        @"--identifier", @"org.rosetta3.pkg",
+        @"--version", version,
+        @"--install-location", @"/",
+    ] mutableCopy];
+    if ([fm fileExistsAtPath:compPlist]) {
+        [pkgbuildArgs addObjectsFromArray:@[@"--component-plist", compPlist]];
+    }
+    [pkgbuildArgs addObject:compPkg];
+
+    if (run_tool(@"/usr/bin/pkgbuild", pkgbuildArgs, root) != 0) {
         return 1;
     }
 
