@@ -16,9 +16,13 @@ int64_t r3_cocoa_gui_dispatch(R3_GuestImage *image,
 #include <IOKit/ps/IOPSKeys.h>
 #include <IOKit/ps/IOPowerSources.h>
 #include <fcntl.h>
+#include <mach-o/dyld.h>
 #include <mach/mach.h>
 #include <poll.h>
+#include <spawn.h>
 #include <sys/mount.h>
+
+extern char **environ;
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -1472,6 +1476,147 @@ static int apply_i386_user_desc(R3_GuestImage *image,
     return 0;
 }
 
+static void vfork_record_fd_op(R3_X86_64_CPU *cpu, R3_VforkFdOpKind kind, int fd1, int fd2) {
+    if (!cpu || !cpu->vfork_state) return;
+    R3_VforkState *vs = cpu->vfork_state;
+    if (vs->fd_op_count < R3_VFORK_MAX_FD_OPS) {
+        vs->fd_ops[vs->fd_op_count].kind = kind;
+        vs->fd_ops[vs->fd_op_count].fd1  = fd1;
+        vs->fd_ops[vs->fd_op_count].fd2  = fd2;
+        vs->fd_op_count++;
+    }
+}
+
+static bool is_elf_magic_file(const char *path) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+    uint8_t m[4] = {0};
+    bool ok = (fread(m, 1, 4, fp) == 4 && m[0] == 0x7f && m[1] == 'E' && m[2] == 'L' && m[3] == 'F');
+    fclose(fp);
+    return ok;
+}
+
+static void find_rosetta3_bin(char *out, size_t out_sz) {
+    const char *env = getenv("ROSETTA3_BIN");
+    if (env && env[0] && access(env, X_OK) == 0) {
+        snprintf(out, out_sz, "%s", env);
+        return;
+    }
+    uint32_t sz = (uint32_t)out_sz;
+    if (_NSGetExecutablePath(out, &sz) == 0 && access(out, X_OK) == 0) {
+        return;
+    }
+    snprintf(out, out_sz, "rosetta3");
+}
+
+static int read_guest_str_array(R3_GuestImage *image, uint64_t arr_va, bool is32,
+                                char *out[], size_t max_items) {
+    if (arr_va == 0) { out[0] = NULL; return 0; }
+    size_t count = 0;
+    while (count + 1 < max_items) {
+        uint64_t ptr = 0;
+        if (is32) {
+            uint32_t p32 = 0;
+            if (!r3_mem_read_u32(image, arr_va + count * 4ULL, &p32)) break;
+            ptr = p32;
+        } else {
+            if (!r3_mem_read_u64(image, arr_va + count * 8ULL, &ptr)) break;
+        }
+        if (ptr == 0) break;
+        char buf[4096];
+        if (!copy_guest_cstr(image, ptr, buf, sizeof(buf))) break;
+        out[count++] = strdup(buf);
+    }
+    out[count] = NULL;
+    return (int)count;
+}
+
+static int64_t sys_execve(R3_GuestImage *image,
+                          R3_SyscallContext *ctx,
+                          uint64_t path_va,
+                          uint64_t argv_va,
+                          uint64_t envp_va,
+                          bool is32) {
+    char raw_path[1024], resolved[1024];
+    if (!copy_guest_cstr(image, path_va, raw_path, sizeof(raw_path))) return -EFAULT;
+    resolve_guest_path(image, raw_path, resolved, sizeof(resolved));
+    if (access(resolved, X_OK) != 0 && access(raw_path, X_OK) == 0) {
+        snprintf(resolved, sizeof(resolved), "%s", raw_path);
+    }
+    if (access(resolved, F_OK) != 0) {
+        return map_darwin_errno(errno);
+    }
+
+    char *guest_argv[128] = {0};
+    char *guest_envp[128] = {0};
+    int argc = read_guest_str_array(image, argv_va, is32, guest_argv, 128);
+    int envc = read_guest_str_array(image, envp_va, is32, guest_envp, 128);
+
+    char *spawn_argv[130] = {0};
+    char rosetta_bin[1024] = {0};
+    const char *spawn_path = resolved;
+    bool is_elf = is_elf_magic_file(resolved);
+
+    if (is_elf) {
+        find_rosetta3_bin(rosetta_bin, sizeof(rosetta_bin));
+        spawn_path = rosetta_bin;
+        spawn_argv[0] = rosetta_bin;
+        spawn_argv[1] = resolved;
+        for (int i = 1; i < argc && i + 1 < 129; i++) {
+            spawn_argv[i + 1] = guest_argv[i];
+        }
+    } else {
+        spawn_argv[0] = argc > 0 ? guest_argv[0] : resolved;
+        for (int i = 1; i < argc && i < 129; i++) {
+            spawn_argv[i] = guest_argv[i];
+        }
+    }
+
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    R3_X86_64_CPU *cpu = ctx->cpu;
+    if (cpu && cpu->vfork_state) {
+        for (size_t i = 0; i < cpu->vfork_state->fd_op_count; i++) {
+            R3_VforkFdOp *op = &cpu->vfork_state->fd_ops[i];
+            if (op->kind == R3_VFORK_FD_CLOSE) {
+                posix_spawn_file_actions_addclose(&fa, op->fd1);
+            } else if (op->kind == R3_VFORK_FD_DUP2) {
+                posix_spawn_file_actions_adddup2(&fa, op->fd1, op->fd2);
+            }
+        }
+    }
+
+    pid_t child_pid = 0;
+    char **use_env = (envp_va != 0 && envc > 0) ? guest_envp : environ;
+    int sp_err = (strchr(spawn_path, '/') != NULL)
+        ? posix_spawn(&child_pid, spawn_path, &fa, NULL, spawn_argv, use_env)
+        : posix_spawnp(&child_pid, spawn_path, &fa, NULL, spawn_argv, use_env);
+
+    posix_spawn_file_actions_destroy(&fa);
+    for (int i = 0; i < argc; i++) free(guest_argv[i]);
+    for (int i = 0; i < envc; i++) free(guest_envp[i]);
+
+    if (sp_err != 0) {
+        return map_darwin_errno(sp_err);
+    }
+
+    if (cpu && cpu->is_vfork && cpu->vfork_state) {
+        cpu->vfork_state->spawned_pid = (int)child_pid;
+        ctx->exited = true;
+        ctx->exit_code = 0;
+        return 0;
+    }
+
+    int st = 0;
+    waitpid(child_pid, &st, 0);
+    ctx->exited = true;
+    ctx->exit_group = true;
+    ctx->exit_code = WIFEXITED(st) ? WEXITSTATUS(st) : 127;
+    atomic_store(&image->process_exit_code, ctx->exit_code);
+    atomic_store(&image->process_exited, true);
+    return 0;
+}
+
 static int64_t sys_clone_common(R3_GuestImage *image,
                                 R3_SyscallContext *ctx,
                                 uint64_t flags,
@@ -1528,6 +1673,8 @@ static int64_t sys_clone_common(R3_GuestImage *image,
         }
 
         uint64_t clear_va = (flags & LINUX_CLONE_CHILD_CLEARTID) ? ctid_va : 0;
+        bool is_vfork = (flags & 0x4000 /* CLONE_VFORK */) != 0;
+        int spawned_pid = 0;
         int rc = r3_spawn_guest_thread(image,
                                        cpu,
                                        child_stack,
@@ -1539,8 +1686,15 @@ static int64_t sys_clone_common(R3_GuestImage *image,
                                        tls_ptr,
                                        clear_va,
                                        child_tid,
-                                       (flags & 0x4000 /* CLONE_VFORK */) != 0);
+                                       is_vfork,
+                                       &spawned_pid);
         if (rc != 0) return -EAGAIN;
+        if (is_vfork && spawned_pid > 0) {
+            if ((flags & LINUX_CLONE_PARENT_SETTID) && ptid_va != 0) {
+                r3_mem_write_u32(image, ptid_va, (uint32_t)spawned_pid);
+            }
+            return spawned_pid;
+        }
         return child_tid;
     }
 
@@ -1750,7 +1904,11 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             ret = sys_openat(image, -100, ctx->args[0], (int)ctx->args[1], (int)ctx->args[2]);
             break;
         case 3: /* close */
-            if (ctx->cpu && ctx->cpu->is_vfork && (int)ctx->args[0] <= 2) { ret = 0; break; }
+            if (ctx->cpu && ctx->cpu->is_vfork && ctx->cpu->vfork_state) {
+                vfork_record_fd_op(ctx->cpu, R3_VFORK_FD_CLOSE, (int)ctx->args[0], 0);
+                ret = 0;
+                break;
+            }
             r3_dir_close_fd((int)ctx->args[0]);
             eventfd_on_close((int)ctx->args[0]);
             ret = close((int)ctx->args[0]) < 0 ? map_darwin_errno(errno) : 0;
@@ -1869,7 +2027,8 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             break;
         }
         case 33: /* dup2 */ {
-            if (ctx->cpu && ctx->cpu->is_vfork && (int)ctx->args[1] <= 2) {
+            if (ctx->cpu && ctx->cpu->is_vfork && ctx->cpu->vfork_state) {
+                vfork_record_fd_op(ctx->cpu, R3_VFORK_FD_DUP2, (int)ctx->args[0], (int)ctx->args[1]);
                 ret = (int64_t)ctx->args[1];
                 break;
             }
@@ -1880,7 +2039,8 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
         case 292: /* dup3 */ {
             int oldfd = (int)ctx->args[0], newfd = (int)ctx->args[1];
             if (oldfd == newfd) { ret = -LINUX_EINVAL; break; }
-            if (ctx->cpu && ctx->cpu->is_vfork && newfd <= 2) {
+            if (ctx->cpu && ctx->cpu->is_vfork && ctx->cpu->vfork_state) {
+                vfork_record_fd_op(ctx->cpu, R3_VFORK_FD_DUP2, oldfd, newfd);
                 ret = (int64_t)newfd;
                 break;
             }
@@ -1907,6 +2067,9 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
         case 57: /* fork */
         case 58: /* vfork */
             ret = sys_clone_common(image, ctx, SIGCHLD, 0, 0, 0, 0, false);
+            break;
+        case 59: /* execve */
+            ret = sys_execve(image, ctx, ctx->args[0], ctx->args[1], ctx->args[2], false);
             break;
         case 61: /* wait4 */ {
             int status = 0;
@@ -2732,6 +2895,9 @@ int64_t r3_syscall_i386(R3_GuestImage *image, R3_SyscallContext *ctx) {
         case 372: /* recvmsg (32-bit msghdr) */
             ret = sys_sendrecvmsg32(image, (int)ctx->args[0], ctx->args[1], (uint32_t)ctx->args[2], true);
             break;
+        case 11: /* execve (32-bit) */
+            ret = sys_execve(image, ctx, ctx->args[0], ctx->args[1], ctx->args[2], true);
+            break;
         default:
             handled_custom = false;
             break;
@@ -2906,6 +3072,7 @@ int64_t r3_syscall_aarch64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             case 210: mapped = 48;  break; /* shutdown */
             case 214: mapped = 12;  break; /* brk */
             case 215: mapped = 11;  break; /* munmap */
+            case 221: mapped = 59;  break; /* execve */
             case 222: mapped = 9;   break; /* mmap */
             case 226: mapped = 10;  break; /* mprotect */
             case 260: mapped = 61;  break; /* wait4 */

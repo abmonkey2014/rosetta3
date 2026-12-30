@@ -39,6 +39,25 @@ enum {
 #define R3_DF (1ULL << 10)
 #define R3_OF (1ULL << 11)
 
+typedef enum {
+    R3_VFORK_FD_CLOSE = 1,
+    R3_VFORK_FD_DUP2  = 2,
+} R3_VforkFdOpKind;
+
+typedef struct {
+    R3_VforkFdOpKind kind;
+    int fd1; /* close: fd, dup2: oldfd */
+    int fd2; /* dup2: newfd */
+} R3_VforkFdOp;
+
+#define R3_VFORK_MAX_FD_OPS 128
+
+typedef struct R3_VforkState {
+    R3_VforkFdOp fd_ops[R3_VFORK_MAX_FD_OPS];
+    size_t       fd_op_count;
+    int          spawned_pid;
+} R3_VforkState;
+
 typedef struct R3_X86_64_CPU {
     uint64_t gpr[16];
     uint8_t  xmm[16][16];
@@ -60,6 +79,7 @@ typedef struct R3_X86_64_CPU {
     int      tid;
     bool     is_thread;
     bool     is_vfork;
+    R3_VforkState *vfork_state;
     uint64_t clear_child_tid;
 
     uint64_t instructions_executed;
@@ -88,7 +108,8 @@ int r3_spawn_guest_thread(R3_GuestImage *image,
                           const R3_TlsDesc *new_tls_slot,
                           uint64_t clear_tid_addr,
                           int child_tid,
-                          bool wait_vfork);
+                          bool wait_vfork,
+                          int *out_spawned_pid);
 
 #ifdef __cplusplus
 }

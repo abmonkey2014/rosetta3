@@ -104,6 +104,9 @@ $(BUILD_DIR):
 $(BUILD_DIR)/%.o: src/%.c src/%.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(BUILD_DIR)/jit_arm64.o: src/x86_64_exec.h
+$(BUILD_DIR)/syscall_translator.o: src/x86_64_exec.h
+
 $(BUILD_DIR)/%.o: src/%.m | $(BUILD_DIR)
 	$(CC) $(OBJCFLAGS) -c $< -o $@
 

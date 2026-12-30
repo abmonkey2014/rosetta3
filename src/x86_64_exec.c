@@ -2691,11 +2691,14 @@ int r3_spawn_guest_thread(R3_GuestImage *image,
                           const R3_TlsDesc *new_tls_slot,
                           uint64_t clear_tid_addr,
                           int child_tid,
-                          bool wait_vfork) {
+                          bool wait_vfork,
+                          int *out_spawned_pid) {
     R3_ThreadBoot *boot = calloc(1, sizeof(R3_ThreadBoot));
     if (!boot) return -1;
 
     R3_VforkSync vfork_sync;
+    R3_VforkState vfork_state;
+    memset(&vfork_state, 0, sizeof(vfork_state));
     if (wait_vfork) {
         pthread_mutex_init(&vfork_sync.mu, NULL);
         pthread_cond_init(&vfork_sync.cv, NULL);
@@ -2719,6 +2722,7 @@ int r3_spawn_guest_thread(R3_GuestImage *image,
     boot->cpu.tid = child_tid;
     boot->cpu.is_thread = true;
     boot->cpu.is_vfork = wait_vfork;
+    boot->cpu.vfork_state = wait_vfork ? &vfork_state : NULL;
     boot->cpu.clear_child_tid = clear_tid_addr;
     boot->cpu.instructions_executed = 0;
     boot->cpu.halted = false;
@@ -2749,6 +2753,7 @@ int r3_spawn_guest_thread(R3_GuestImage *image,
         pthread_mutex_unlock(&vfork_sync.mu);
         pthread_cond_destroy(&vfork_sync.cv);
         pthread_mutex_destroy(&vfork_sync.mu);
+        if (out_spawned_pid) *out_spawned_pid = vfork_state.spawned_pid;
     }
     return 0;
 }
