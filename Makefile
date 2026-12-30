@@ -68,7 +68,7 @@ app: $(BIN)
 		'  <key>CFBundleIdentifier</key><string>org.rosetta3.elf-runner</string>' \
 		'  <key>CFBundleName</key><string>Rosetta3</string>' \
 		'  <key>CFBundlePackageType</key><string>APPL</string>' \
-		'  <key>CFBundleShortVersionString</key><string>1.01</string>' \
+		'  <key>CFBundleShortVersionString</key><string>1.02</string>' \
 		'  <key>CFBundleDocumentTypes</key><array><dict>' \
 		'    <key>CFBundleTypeName</key><string>Linux ELF Binary</string>' \
 		'    <key>CFBundleTypeRole</key><string>Viewer</string>' \
@@ -177,7 +177,7 @@ $(WIN_DIR)/rosetta3-watcher.exe: $(WIN_DIR)/win_watcher.o
 	$(WIN_CC) -static $< -o $@ -mwindows -luser32 -ladvapi32
 
 PKG_TOOL := $(BUILD_DIR)/r3-packager
-VERSION := 1.01
+VERSION := 1.02
 
 $(PKG_TOOL): tools/r3pkg.m | $(BUILD_DIR)
 	$(CC) $(OBJCFLAGS) $< -framework Foundation -o $@

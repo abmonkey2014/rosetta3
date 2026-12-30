@@ -3,7 +3,7 @@
   <Product Id="*"
            Name="Rosetta3"
            Language="1033"
-           Version="1.0.1"
+           Version="1.0.2"
            Manufacturer="Rosetta3 Project"
            UpgradeCode="7A9B4C2D-8E1F-4A5B-9C3D-1E2F3A4B5C6D">
     <Package InstallerVersion="200" Compressed="yes" InstallScope="perMachine"/>

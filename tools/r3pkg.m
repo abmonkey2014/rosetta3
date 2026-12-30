@@ -177,7 +177,7 @@ int main(int argc, const char *argv[]) {
     @autoreleasepool {
         BOOL doPkg = NO;
         BOOL doMsi = NO;
-        NSString *version = @"1.01";
+        NSString *version = @"1.02";
         NSString *arch = @"arm64";
         NSString *buildSubdir = @"build";
         NSString *root = [[NSFileManager defaultManager] currentDirectoryPath];
