@@ -86,11 +86,15 @@ static int build_darwin_pkg(NSString *root, NSString *buildSubdir, NSString *arc
     }
 
     NSString *entitlements = [root stringByAppendingPathComponent:@"entitlements.plist"];
-    NSArray<NSString *> *signTargets = @[
+    NSMutableArray<NSString *> *signTargets = [@[
         [pkgRoot stringByAppendingPathComponent:@"usr/local/bin/rosetta3"],
         [pkgRoot stringByAppendingPathComponent:@"usr/local/bin/rosetta3-watcher"],
         [pkgRoot stringByAppendingPathComponent:@"usr/local/lib/librosetta3_hook.dylib"],
-    ];
+    ] mutableCopy];
+    NSString *r2Installed = [pkgRoot stringByAppendingPathComponent:@"usr/local/bin/rosetta3-x86_64"];
+    if ([fm fileExistsAtPath:r2Installed]) {
+        [signTargets addObject:r2Installed];
+    }
     for (NSString *t in signTargets) {
         if (run_tool(@"/usr/bin/codesign",
                      @[@"--force", @"--entitlements", entitlements, @"--sign", @"-", t], root) != 0) {

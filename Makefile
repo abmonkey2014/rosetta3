@@ -34,10 +34,12 @@ OBJC_OBJS := $(patsubst src/%.m,$(BUILD_DIR)/%.o,$(OBJC_SRCS))
 .PHONY: all app hook watcher install test test-hook pkg-tool mac-intel pkg-intel win64 win32 msi msi-x86 pkg dist clean
 
 ifeq ($(ARCH),arm64)
-all: $(BIN) $(HOOK_DYLIB) $(WATCHER) $(BUILD_DIR)/rosetta3-x86_64
+R2_HELPER := $(BUILD_DIR)/rosetta3-x86_64
 else
-all: $(BIN) $(HOOK_DYLIB) $(WATCHER)
+R2_HELPER :=
 endif
+
+all: $(BIN) $(HOOK_DYLIB) $(WATCHER) $(R2_HELPER)
 
 $(BUILD_DIR)/rosetta3-x86_64: | $(BUILD_DIR)
 	$(MAKE) ARCH=x86_64 BUILD_DIR=build/intel build/intel/rosetta3
@@ -86,10 +88,10 @@ app: $(BIN)
 		'</dict></plist>' > $(BUILD_DIR)/Rosetta3.app/Contents/Info.plist
 	@echo "Built $(BUILD_DIR)/Rosetta3.app (default handler for .elf files)"
 
-install: app $(HOOK_DYLIB) $(WATCHER)
+install: app $(HOOK_DYLIB) $(WATCHER) $(R2_HELPER)
 	@mkdir -p "$$HOME/.local/bin" "$$HOME/.local/lib" "$$HOME/Applications" "$$HOME/Library/LaunchAgents"
 	@cp $(BIN) "$$HOME/.local/bin/rosetta3"
-	@if [ -f "$(BUILD_DIR)/rosetta3-x86_64" ]; then cp "$(BUILD_DIR)/rosetta3-x86_64" "$$HOME/.local/bin/rosetta3-x86_64"; fi
+	@if [ -f "$(BUILD_DIR)/rosetta3-x86_64" ]; then cp "$(BUILD_DIR)/rosetta3-x86_64" "$$HOME/.local/bin/rosetta3-x86_64" && codesign --force --entitlements entitlements.plist --sign - "$$HOME/.local/bin/rosetta3-x86_64"; fi
 	@cp $(WATCHER) "$$HOME/.local/bin/rosetta3-watcher"
 	@cp $(HOOK_DYLIB) "$$HOME/.local/lib/librosetta3_hook.dylib"
 	@codesign --force --entitlements entitlements.plist --sign - "$$HOME/.local/bin/rosetta3" "$$HOME/.local/bin/rosetta3-watcher" "$$HOME/.local/lib/librosetta3_hook.dylib"
@@ -221,7 +223,7 @@ msi-x86: win32 $(PKG_TOOL)
 	$(PKG_TOOL) --msi --arch x86 --version $(VERSION)
 	@ls -lh $(BUILD_DIR)/Rosetta3-$(VERSION)-x86.msi
 
-pkg: app $(HOOK_DYLIB) $(WATCHER) $(PKG_TOOL)
+pkg: app $(HOOK_DYLIB) $(WATCHER) $(PKG_TOOL) $(R2_HELPER)
 	$(PKG_TOOL) --pkg --arch $(ARCH) --build-dir $(BUILD_DIR) --version $(VERSION)
 	@ls -lh $(BUILD_DIR)/Rosetta3-$(VERSION)-$(ARCH).pkg
 
