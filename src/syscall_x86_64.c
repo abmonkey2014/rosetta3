@@ -158,7 +158,7 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
                            ctx->args[3], (int64_t)ctx->args[4], ctx->args[5]);
             break;
         case 10: /* mprotect */ {
-            uint32_t pflags = (uint32_t)(ctx->args[2] & (PF_R | PF_W | PF_X));
+            uint32_t pflags = r3_prot_to_pf(ctx->args[2]);
             ret = r3_mem_mprotect(image, ctx->args[0], (size_t)ctx->args[1], pflags) == 0 ? 0 : -LINUX_EINVAL;
             break;
         }
@@ -171,11 +171,16 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
         case 15: /* rt_sigreturn */ {
             if (ctx->cpu) {
                 uint64_t sp = ctx->cpu->gpr[R3_REG_RSP];
-                uint64_t frame[18];
-                if (r3_mem_read(image, sp, frame, sizeof(frame))) {
-                    ctx->cpu->rip = frame[0];
-                    ctx->cpu->rflags = frame[1];
-                    for (int g = 0; g < 16; g++) ctx->cpu->gpr[g] = frame[2 + g];
+                R3_SigFrame64 frame;
+                if (r3_mem_read(image, sp, &frame, sizeof(frame))) {
+                    ctx->cpu->rip = frame.rip;
+                    ctx->cpu->rflags = frame.rflags;
+                    for (int g = 0; g < 16; g++) ctx->cpu->gpr[g] = frame.gpr[g];
+                    memcpy(ctx->cpu->xmm, frame.xmm, sizeof(ctx->cpu->xmm));
+                    memcpy(ctx->cpu->fpu_st, frame.fpu_st, sizeof(ctx->cpu->fpu_st));
+                    ctx->cpu->fpu_top = frame.fpu_top;
+                    ctx->cpu->fpu_cw = frame.fpu_cw;
+                    ctx->cpu->fpu_sw = frame.fpu_sw;
                     ret = (int64_t)ctx->cpu->gpr[R3_REG_RAX];
                     break;
                 }
@@ -966,20 +971,39 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
         }
         case 44: /* sendto */ {
             int fd = (int)ctx->args[0];
-            uint8_t *buf = r3_mem_translate(image, ctx->args[1], (size_t)ctx->args[2], false);
-            if (!buf && ctx->args[2] > 0) { ret = -EFAULT; break; }
+            size_t len = (size_t)ctx->args[2];
+            uint8_t stack_buf[4096];
+            stack_buf[0] = 0;
+            uint8_t *buf = len == 0 ? stack_buf : (len <= sizeof(stack_buf) ? stack_buf : malloc(len));
+            if (!buf) { ret = -ENOMEM; break; }
+            if (len > 0 && !r3_mem_read(image, ctx->args[1], buf, len)) {
+                if (buf != stack_buf) free(buf);
+                ret = -EFAULT;
+                break;
+            }
             int dmsg_flags = (ctx->args[3] & 0x40) ? MSG_DONTWAIT : 0;
-            ssize_t n = send(fd, (const char *)buf, (size_t)ctx->args[2], dmsg_flags);
-            ret = n < 0 ? r3_map_darwin_errno(errno) : (int64_t)n;
+            ssize_t n = send(fd, (const char *)buf, len, dmsg_flags);
+            int e = errno;
+            if (buf != stack_buf) free(buf);
+            ret = n < 0 ? r3_map_darwin_errno(e) : (int64_t)n;
             break;
         }
         case 45: /* recvfrom */ {
             int fd = (int)ctx->args[0];
-            uint8_t *buf = r3_mem_translate(image, ctx->args[1], (size_t)ctx->args[2], true);
-            if (!buf && ctx->args[2] > 0) { ret = -EFAULT; break; }
+            size_t len = (size_t)ctx->args[2];
+            uint8_t stack_buf[4096];
+            uint8_t *buf = len == 0 ? stack_buf : (len <= sizeof(stack_buf) ? stack_buf : malloc(len));
+            if (!buf) { ret = -ENOMEM; break; }
             int dmsg_flags = (ctx->args[3] & 0x40) ? MSG_DONTWAIT : 0;
-            ssize_t n = recv(fd, (char *)buf, (size_t)ctx->args[2], dmsg_flags);
-            ret = n < 0 ? r3_map_darwin_errno(errno) : (int64_t)n;
+            ssize_t n = recv(fd, (char *)buf, len, dmsg_flags);
+            int e = errno;
+            if (n > 0 && !r3_mem_write(image, ctx->args[1], buf, (size_t)n)) {
+                if (buf != stack_buf) free(buf);
+                ret = -EFAULT;
+                break;
+            }
+            if (buf != stack_buf) free(buf);
+            ret = n < 0 ? r3_map_darwin_errno(e) : (int64_t)n;
             break;
         }
         case 48: /* shutdown */
@@ -997,7 +1021,8 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
                 break;
             }
             struct iovec *hiov = iovlen > 0 ? calloc((size_t)iovlen, sizeof(struct iovec)) : NULL;
-            if (iovlen > 0 && !hiov) { ret = -ENOMEM; break; }
+            uint64_t *g_bases = iovlen > 0 ? calloc((size_t)iovlen, sizeof(uint64_t)) : NULL;
+            if (iovlen > 0 && (!hiov || !g_bases)) { free(hiov); free(g_bases); ret = -ENOMEM; break; }
             bool ok = true;
             for (uint64_t i = 0; i < iovlen; i++) {
                 uint64_t base = 0, len = 0;
@@ -1005,12 +1030,21 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
                     !r3_mem_read_u64(image, iov_va + i * 16 + 8, &len)) {
                     ok = false; break;
                 }
-                uint8_t *ptr = r3_mem_translate(image, base, (size_t)len, ctx->number == 47);
-                if (!ptr && len > 0) { ok = false; break; }
-                hiov[i].iov_base = ptr;
+                g_bases[i] = base;
+                if (len > 0) {
+                    hiov[i].iov_base = malloc((size_t)len);
+                    if (!hiov[i].iov_base) { ok = false; break; }
+                    if (ctx->number == 46 && !r3_mem_read(image, base, hiov[i].iov_base, (size_t)len)) {
+                        ok = false; break;
+                    }
+                }
                 hiov[i].iov_len = (size_t)len;
             }
-            if (!ok) { free(hiov); ret = -EFAULT; break; }
+            if (!ok) {
+                for (uint64_t i = 0; i < iovlen; i++) free(hiov[i].iov_base);
+                free(hiov); free(g_bases);
+                ret = -EFAULT; break;
+            }
             int dmsg_flags = (ctx->args[2] & 0x40 /* Linux MSG_DONTWAIT */) ? MSG_DONTWAIT : 0;
 #ifdef _WIN32
             ssize_t n = 0;
@@ -1035,12 +1069,27 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
                 ? sendmsg(fd, &mh, dmsg_flags)
                 : recvmsg(fd, &mh, dmsg_flags);
 #endif
+            int saved_err = errno;
+            if (n > 0 && ctx->number == 47) {
+                ssize_t rem = n;
+                for (uint64_t i = 0; i < iovlen && rem > 0; i++) {
+                    size_t chunk = (size_t)rem < hiov[i].iov_len ? (size_t)rem : hiov[i].iov_len;
+                    if (chunk > 0 && !r3_mem_write(image, g_bases[i], hiov[i].iov_base, chunk)) {
+                        n = -1;
+                        saved_err = EFAULT;
+                        break;
+                    }
+                    rem -= (ssize_t)chunk;
+                }
+            }
+            for (uint64_t i = 0; i < iovlen; i++) free(hiov[i].iov_base);
             free(hiov);
+            free(g_bases);
             if (n >= 0 && ctx->number == 47) {
                 r3_mem_write_u64(image, msg_va + 40, 0);
                 r3_mem_write_u32(image, msg_va + 48, 0);
             }
-            ret = n < 0 ? r3_map_darwin_errno(errno) : (int64_t)n;
+            ret = n < 0 ? r3_map_darwin_errno(saved_err) : (int64_t)n;
             break;
         }
         case 51: /* getsockname */

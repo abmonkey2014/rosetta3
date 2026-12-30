@@ -153,7 +153,18 @@ bool r3_win32_dispatch(R3_GuestImage *image,
     } else if (strcmp(fn, "CreateFileA") == 0) {
         char path[512] = {0};
         read_guest_str(image, a0, path, sizeof(path));
-        int fd = open(path, O_RDONLY);
+        uint32_t access = (uint32_t)a1;
+        uint32_t disp = 3; /* OPEN_EXISTING */
+        (void)r3_mem_read_u32(image, cpu->gpr[R3_REG_RSP] + 0x28, &disp);
+        int oflags = O_RDONLY;
+        if (access & 0x50000000U) { /* GENERIC_WRITE | GENERIC_ALL */
+            oflags = (access & 0x90000000U) ? O_RDWR : O_WRONLY;
+        }
+        if (disp == 1) oflags |= O_CREAT | O_EXCL;       /* CREATE_NEW */
+        else if (disp == 2) oflags |= O_CREAT | O_TRUNC; /* CREATE_ALWAYS */
+        else if (disp == 4) oflags |= O_CREAT;           /* OPEN_ALWAYS */
+        else if (disp == 5) oflags |= O_TRUNC;           /* TRUNCATE_EXISTING */
+        int fd = open(path, oflags, 0644);
         ret = (fd >= 0) ? (uint64_t)fd : (uint64_t)-1;
     } else if (strcmp(fn, "puts") == 0) {
         char s[1024] = {0};

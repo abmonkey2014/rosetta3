@@ -28,6 +28,17 @@ int r3_futex_wake(R3_GuestImage *image, uint64_t uaddr, int max_wake) {
     return woken;
 }
 
+void r3_futex_wake_all(R3_GuestImage *image) {
+    pthread_mutex_lock(&g_futex_mutex);
+    for (R3_FutexWaiter *w = g_futex_head; w; w = w->next) {
+        if (w->image == image && !w->woken) {
+            w->woken = true;
+            pthread_cond_signal(&w->cond);
+        }
+    }
+    pthread_mutex_unlock(&g_futex_mutex);
+}
+
 int64_t r3_sys_futex(R3_GuestImage *image,
                          uint64_t uaddr,
                          int futex_op,
@@ -77,6 +88,7 @@ int64_t r3_sys_futex(R3_GuestImage *image,
             }
         }
 
+        /* Lock order invariant: g_futex_mutex -> image->mem_lock (never acquire g_futex_mutex under mem_lock). */
         pthread_mutex_lock(&g_futex_mutex);
         uint32_t cur = 0;
         if (!r3_mem_read_u32(image, uaddr, &cur)) {
@@ -127,6 +139,7 @@ int64_t r3_sys_futex(R3_GuestImage *image,
     if (cmd == LINUX_FUTEX_WAKE || cmd == LINUX_FUTEX_WAKE_BITSET) {
         uint32_t mask = (cmd == LINUX_FUTEX_WAKE_BITSET) ? val3 : 0xFFFFFFFFU;
         if (mask == 0) return -LINUX_EINVAL;
+        /* Lock order invariant: g_futex_mutex -> image->mem_lock (never acquire g_futex_mutex under mem_lock). */
         pthread_mutex_lock(&g_futex_mutex);
         uint32_t woken = 0;
         for (R3_FutexWaiter *w = g_futex_head; w && woken < val; w = w->next) {
@@ -142,6 +155,7 @@ int64_t r3_sys_futex(R3_GuestImage *image,
 
     if (cmd == LINUX_FUTEX_REQUEUE || cmd == LINUX_FUTEX_CMP_REQUEUE) {
         uint32_t max_requeue = (uint32_t)timeout_or_val2;
+        /* Lock order invariant: g_futex_mutex -> image->mem_lock (never acquire g_futex_mutex under mem_lock). */
         pthread_mutex_lock(&g_futex_mutex);
         if (cmd == LINUX_FUTEX_CMP_REQUEUE) {
             uint32_t cur = 0;
@@ -184,7 +198,7 @@ typedef struct {
     uint64_t data;
 } R3_EpollSlot;
 
-#define R3_MAX_EVENTFDS 32
+#define R3_MAX_EVENTFDS 256
 typedef struct {
     bool     used;
     int      read_fd;
@@ -575,12 +589,16 @@ int64_t r3_sys_execve(R3_GuestImage *image,
         return r3_map_darwin_errno(errno);
     }
 
-    char *guest_argv[128] = {0};
-    char *guest_envp[128] = {0};
-    int argc = read_guest_str_array(image, argv_va, is32, guest_argv, 128);
-    int envc = read_guest_str_array(image, envp_va, is32, guest_envp, 128);
+    char **guest_argv = calloc(1024, sizeof(char *));
+    char **guest_envp = calloc(1024, sizeof(char *));
+    char **spawn_argv = calloc(1026, sizeof(char *));
+    if (!guest_argv || !guest_envp || !spawn_argv) {
+        free(guest_argv); free(guest_envp); free(spawn_argv);
+        return -ENOMEM;
+    }
+    int argc = read_guest_str_array(image, argv_va, is32, guest_argv, 1024);
+    int envc = read_guest_str_array(image, envp_va, is32, guest_envp, 1024);
 
-    char *spawn_argv[130] = {0};
     char rosetta_bin[1024] = {0};
     const char *spawn_path = resolved;
     bool is_elf = is_elf_magic_file(resolved);
@@ -590,12 +608,12 @@ int64_t r3_sys_execve(R3_GuestImage *image,
         spawn_path = rosetta_bin;
         spawn_argv[0] = rosetta_bin;
         spawn_argv[1] = resolved;
-        for (int i = 1; i < argc && i + 1 < 129; i++) {
+        for (int i = 1; i < argc && i + 1 < 1025; i++) {
             spawn_argv[i + 1] = guest_argv[i];
         }
     } else {
         spawn_argv[0] = argc > 0 ? guest_argv[0] : resolved;
-        for (int i = 1; i < argc && i < 129; i++) {
+        for (int i = 1; i < argc && i < 1025; i++) {
             spawn_argv[i] = guest_argv[i];
         }
     }
@@ -626,6 +644,9 @@ int64_t r3_sys_execve(R3_GuestImage *image,
     }
     for (int i = 0; i < argc; i++) free(guest_argv[i]);
     for (int i = 0; i < envc; i++) free(guest_envp[i]);
+    free(guest_argv);
+    free(guest_envp);
+    free(spawn_argv);
     if (proc_h == -1) return r3_map_darwin_errno(errno);
 
     DWORD win_pid = GetProcessId((HANDLE)proc_h);
@@ -681,6 +702,9 @@ int64_t r3_sys_execve(R3_GuestImage *image,
     posix_spawn_file_actions_destroy(&fa);
     for (int i = 0; i < argc; i++) free(guest_argv[i]);
     for (int i = 0; i < envc; i++) free(guest_envp[i]);
+    free(guest_argv);
+    free(guest_envp);
+    free(spawn_argv);
 
     if (sp_err != 0) {
         return r3_map_darwin_errno(sp_err);
@@ -907,10 +931,20 @@ static void r3_host_signal_trampoline(int hsig) {
 }
 #endif
 
+void r3_clear_signal_image(R3_GuestImage *image) {
+#ifndef _WIN32
+    if (g_sig_image == image) g_sig_image = NULL;
+#else
+    (void)image;
+#endif
+}
+
 int64_t r3_sys_rt_sigaction(R3_GuestImage *image, int signum, uint64_t act_va, uint64_t oldact_va) {
     if (signum <= 0 || signum >= 65 || signum == 9 || signum == 19) return -LINUX_EINVAL;
     if (oldact_va != 0) {
+        if (image->sig_lock_init) pthread_mutex_lock(&image->sig_lock);
         R3_SigAction old = image->sigactions[signum];
+        if (image->sig_lock_init) pthread_mutex_unlock(&image->sig_lock);
         if (!r3_mem_write_u64(image, oldact_va + 0,  old.handler) ||
             !r3_mem_write_u64(image, oldact_va + 8,  old.flags) ||
             !r3_mem_write_u64(image, oldact_va + 16, old.restorer) ||
@@ -926,7 +960,9 @@ int64_t r3_sys_rt_sigaction(R3_GuestImage *image, int signum, uint64_t act_va, u
             !r3_mem_read_u64(image, act_va + 24, &act.mask)) {
             return -EFAULT;
         }
+        if (image->sig_lock_init) pthread_mutex_lock(&image->sig_lock);
         image->sigactions[signum] = act;
+        if (image->sig_lock_init) pthread_mutex_unlock(&image->sig_lock);
 #ifndef _WIN32
         int hsig = r3_translate_linux_signal(signum);
         if (hsig > 0 && hsig < 65 &&

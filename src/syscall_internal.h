@@ -68,9 +68,42 @@ struct msghdr { void *msg_name; socklen_t msg_namelen; struct iovec *msg_iov; si
 struct sockaddr_un { unsigned short sun_family; char sun_path[108]; };
 #define AF_UNIX 1
 #define MSG_DONTWAIT 0
-static inline int fcntl(int fd, int cmd, ...) { (void)fd; (void)cmd; return -1; }
+static inline int fcntl(int fd, int cmd, ...) {
+    if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) return _dup(fd);
+    if (cmd == F_GETFD || cmd == F_SETFD || cmd == F_GETFL || cmd == F_SETFL) return 0;
+    errno = EINVAL;
+    return -1;
+}
 static inline int r3_win_poll(void *fds, unsigned long nfds, int timeout) {
-    return WSAPoll((WSAPOLLFD *)fds, (ULONG)nfds, timeout);
+    int r = WSAPoll((WSAPOLLFD *)fds, (ULONG)nfds, timeout);
+    if (r >= 0 || WSAGetLastError() != WSAENOTSOCK) return r;
+    WSAPOLLFD *p = (WSAPOLLFD *)fds;
+    int ready = 0;
+    for (unsigned long i = 0; i < nfds; i++) {
+        p[i].revents = 0;
+        HANDLE h = (HANDLE)_get_osfhandle((int)p[i].fd);
+        if (h == INVALID_HANDLE_VALUE) {
+            p[i].revents = 0x0020; /* POLLNVAL */
+            ready++;
+            continue;
+        }
+        DWORD ftype = GetFileType(h);
+        if (ftype == FILE_TYPE_PIPE) {
+            DWORD avail = 0;
+            if (PeekNamedPipe(h, NULL, 0, NULL, &avail, NULL)) {
+                if (avail > 0 && (p[i].events & POLLIN)) p[i].revents |= POLLIN;
+                if (p[i].events & POLLOUT) p[i].revents |= POLLOUT;
+            } else {
+                p[i].revents |= 0x0010; /* POLLHUP */
+            }
+        } else {
+            if (p[i].events & POLLIN) p[i].revents |= POLLIN;
+            if (p[i].events & POLLOUT) p[i].revents |= POLLOUT;
+        }
+        if (p[i].revents) ready++;
+    }
+    if (ready == 0 && timeout > 0) Sleep((DWORD)(timeout > 10 ? 10 : timeout));
+    return ready;
 }
 #define poll(f, n, t) r3_win_poll((f), (n), (t))
 static inline int readlink(const char *p, char *b, size_t n) { (void)p; (void)b; (void)n; errno = EINVAL; return -1; }

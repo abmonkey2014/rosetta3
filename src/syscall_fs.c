@@ -296,25 +296,20 @@ int64_t r3_sys_read(R3_GuestImage *image, int fd, uint64_t buf_addr, uint64_t co
         return efd_ret;
     }
     if (count == 0) return 0;
-    uint8_t *host_buf = r3_mem_translate(image, buf_addr, (size_t)count, true);
-    if (host_buf) {
-        ssize_t ret = read(fd, host_buf, (size_t)count);
-        return ret < 0 ? r3_map_darwin_errno(errno) : (int64_t)ret;
-    }
-    /* Fallback staging buffer when read spans adjacent MAP_FIXED segments */
-    uint8_t *stage = malloc((size_t)count);
+    uint8_t stack_buf[4096];
+    uint8_t *stage = count <= sizeof(stack_buf) ? stack_buf : malloc((size_t)count);
     if (!stage) return -ENOMEM;
     ssize_t ret = read(fd, stage, (size_t)count);
     if (ret < 0) {
         int e = errno;
-        free(stage);
+        if (stage != stack_buf) free(stage);
         return r3_map_darwin_errno(e);
     }
     if (ret > 0 && !r3_mem_write(image, buf_addr, stage, (size_t)ret)) {
-        free(stage);
+        if (stage != stack_buf) free(stage);
         return -EFAULT;
     }
-    free(stage);
+    if (stage != stack_buf) free(stage);
     return (int64_t)ret;
 }
 
@@ -324,20 +319,16 @@ int64_t r3_sys_write(R3_GuestImage *image, int fd, uint64_t buf_addr, uint64_t c
         return efd_ret;
     }
     if (count == 0) return 0;
-    uint8_t *host_buf = r3_mem_translate(image, buf_addr, (size_t)count, false);
-    if (host_buf) {
-        ssize_t ret = write(fd, host_buf, (size_t)count);
-        return ret < 0 ? r3_map_darwin_errno(errno) : (int64_t)ret;
-    }
-    uint8_t *stage = malloc((size_t)count);
+    uint8_t stack_buf[4096];
+    uint8_t *stage = count <= sizeof(stack_buf) ? stack_buf : malloc((size_t)count);
     if (!stage) return -ENOMEM;
     if (!r3_mem_read(image, buf_addr, stage, (size_t)count)) {
-        free(stage);
+        if (stage != stack_buf) free(stage);
         return -EFAULT;
     }
     ssize_t ret = write(fd, stage, (size_t)count);
     int e = errno;
-    free(stage);
+    if (stage != stack_buf) free(stage);
     return ret < 0 ? r3_map_darwin_errno(e) : (int64_t)ret;
 }
 
@@ -427,8 +418,23 @@ int64_t r3_sys_openat(R3_GuestImage *image, int dirfd, uint64_t path_addr, int f
     int darwin_flags = r3_translate_open_flags(flags);
     int fd;
 #ifdef _WIN32
-    (void)dirfd;
-    fd = open(path, darwin_flags, (mode_t)mode);
+    if (dirfd != -100 && path[0] != '/' && path[0] != '\\' && !(path[0] && path[1] == ':')) {
+        HANDLE dh = (HANDLE)_get_osfhandle(dirfd);
+        char dir_buf[MAX_PATH + 8];
+        DWORD dlen = (dh != INVALID_HANDLE_VALUE)
+            ? GetFinalPathNameByHandleA(dh, dir_buf, sizeof(dir_buf) - 1, FILE_NAME_NORMALIZED)
+            : 0;
+        if (dlen > 0 && dlen < sizeof(dir_buf)) {
+            const char *dp = (strncmp(dir_buf, "\\\\?\\", 4) == 0) ? dir_buf + 4 : dir_buf;
+            char joined[1400];
+            snprintf(joined, sizeof(joined), "%s\\%s", dp, path);
+            fd = open(joined, darwin_flags, (mode_t)mode);
+        } else {
+            fd = open(path, darwin_flags, (mode_t)mode);
+        }
+    } else {
+        fd = open(path, darwin_flags, (mode_t)mode);
+    }
 #else
     if (dirfd == -100 /* AT_FDCWD on Linux */ || path[0] == '/') {
         fd = open(path, darwin_flags, (mode_t)mode);
@@ -475,13 +481,16 @@ int64_t r3_sys_mmap(R3_GuestImage *image,
     if (is_shared && !is_anon && fd >= 0) {
         return -95; /* -LINUX_EOPNOTSUPP: prevent silent data loss on unbacked shared file writes */
     }
+    if (is_fixed && (addr == 0 || (addr & 4095ULL) != 0)) {
+        return -LINUX_EINVAL;
+    }
     uint64_t aligned_len = (length + 4095ULL) & ~4095ULL;
-    uint32_t flags = (uint32_t)(prot & (PF_R | PF_W | PF_X));
+    uint32_t flags = r3_prot_to_pf(prot);
     uint32_t init_flags = (!is_anon && fd >= 0) ? (flags | PF_W) : flags;
 
     uint64_t map_addr = 0;
-    if (is_fixed && addr != 0) {
-        map_addr = addr & ~4095ULL;
+    if (is_fixed) {
+        map_addr = addr;
         if (r3_mem_map_anon(image, map_addr, (size_t)aligned_len, init_flags) != 0) {
             return -ENOMEM;
         }
@@ -491,10 +500,22 @@ int64_t r3_sys_mmap(R3_GuestImage *image,
     }
 
     if (!is_anon && fd >= 0) {
-        uint8_t *dst = r3_mem_translate(image, map_addr, (size_t)length, true);
-        if (dst) {
-            (void)pread((int)fd, dst, (size_t)length, (off_t)offset);
+        uint8_t *stage = malloc((size_t)length);
+        if (!stage) {
+            r3_mem_munmap(image, map_addr, (size_t)aligned_len);
+            return -ENOMEM;
         }
+        ssize_t n = pread((int)fd, stage, (size_t)length, (off_t)offset);
+        if (n < 0) {
+            int e = errno;
+            free(stage);
+            r3_mem_munmap(image, map_addr, (size_t)aligned_len);
+            return r3_map_darwin_errno(e);
+        }
+        if (n > 0) {
+            r3_mem_write(image, map_addr, stage, (size_t)n);
+        }
+        free(stage);
         if (init_flags != flags) {
             r3_mem_mprotect(image, map_addr, (size_t)aligned_len, flags);
         }
@@ -693,7 +714,7 @@ typedef struct {
     bool eof;
 } R3_DirState;
 
-#define R3_MAX_DIRS 32
+#define R3_MAX_DIRS 256
 static pthread_mutex_t g_dir_lock = PTHREAD_MUTEX_INITIALIZER;
 static R3_DirState g_dir_states[R3_MAX_DIRS];
 

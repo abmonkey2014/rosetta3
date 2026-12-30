@@ -437,12 +437,18 @@ static bool exec_a64_step(R3_GuestImage *img, R3_AArch64_CPU *cpu, char *err_buf
                 cpu->exclusive_addr = addr;
                 cpu->exclusive_valid = true;
             } else {
-                uint64_t val = read_gpr_or_zr(cpu, rt, size == 3);
-                bool ok = r3_mem_write(img, addr, &val, bytes);
-                if (!ok) return false;
-                if (((insn >> 21) & 1) == 0) { /* STXR / STLXR has o2=0 */
-                    write_gpr_or_zr(cpu, rs, 0, false); /* 0 = success */
+                bool is_stxr = (((insn >> 21) & 1) == 0);
+                if (is_stxr && (!cpu->exclusive_valid || cpu->exclusive_addr != addr)) {
+                    write_gpr_or_zr(cpu, rs, 1, false); /* 1 = exclusive store failed */
+                } else {
+                    uint64_t val = read_gpr_or_zr(cpu, rt, size == 3);
+                    bool ok = r3_mem_write(img, addr, &val, bytes);
+                    if (!ok) return false;
+                    if (is_stxr) {
+                        write_gpr_or_zr(cpu, rs, 0, false); /* 0 = success */
+                    }
                 }
+                cpu->exclusive_valid = false;
                 (void)o0;
             }
             return true;
@@ -913,7 +919,7 @@ int r3_aarch64_run(R3_GuestImage *image,
     const char *max_env = getenv("R3_MAX_INSNS");
     uint64_t max_insns = (max_env && max_env[0]) ? strtoull(max_env, NULL, 10) : 0;
 
-    while (!cpu.halted) {
+    while (!cpu.halted && !atomic_load(&image->process_exited)) {
         if (max_insns > 0 && cpu.instructions_executed >= max_insns) {
             snprintf(err_buf, err_buf_size, "Execution aborted: instruction limit reached");
             return -1;

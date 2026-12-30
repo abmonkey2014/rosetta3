@@ -4,7 +4,10 @@
 
 static R3_JitEntry *jit_compile_block(R3_JitContext *jit, R3_GuestImage *image, uint64_t start_rip, bool mode_32) {
     if (!jit || !jit->enabled || !jit->code_buf || !jit->table) return NULL;
-    if (jit->code_used + 8192 > jit->code_cap) return NULL;
+    if (jit->code_used + 8192 > jit->code_cap) {
+        memset(jit->table, 0, jit->table_cap * sizeof(R3_JitEntry));
+        jit->code_used = 0;
+    }
 
 #ifndef _WIN32
     mprotect(jit->code_buf, jit->code_cap, PROT_READ | PROT_WRITE);
@@ -45,9 +48,13 @@ static R3_JitEntry *jit_compile_block(R3_JitContext *jit, R3_GuestImage *image, 
             if (b == 0x66) { pfx.op_size_16 = true; ip++; continue; }
             if (b == 0xF3) { pfx.repz = true; ip++; continue; }
             if (b == 0xF2) { pfx.repnz = true; ip++; continue; }
-            if (b == 0x67 || b == 0x2E || b == 0x3E || b == 0x26 || b == 0x36 || b == 0x64 || b == 0x65 || b == 0xF0) {
+            if (b == 0x2E || b == 0x3E || b == 0x26 || b == 0x36) {
                 ip++;
                 continue;
+            }
+            if (b == 0x67 || b == 0x64 || b == 0x65 || b == 0xF0) {
+                ip = cur_ip;
+                goto stop_block;
             }
             if (!mode_32 && b >= 0x40 && b <= 0x4F) {
                 pfx.rex_w = (b & 0x08) != 0;
@@ -297,17 +304,10 @@ static R3_JitEntry *jit_compile_block(R3_JitContext *jit, R3_GuestImage *image, 
             break;
         }
 
-        /* 32-bit i386 INC/DEC r32 (0x40..0x4F) */
+        /* 32-bit i386 INC/DEC r32 (0x40..0x4F) must preserve CF; fall back to interpreter */
         if (mode_32 && op >= 0x40 && op <= 0x4F) {
-            int reg = op & 7;
-            bool is_dec = (op >= 0x48);
-            emit_load_guest_gpr(jit, 0, reg, false);
-            emit_mov_imm32(jit, 1, 1);
-            emit_host_alu_rr(jit, is_dec ? 5 : 0, false, 0, 1);
-            emit_store_guest_gpr(jit, reg, 0, false);
-            emit_save_rflags_from_host(jit);
-            insn_count++;
-            continue;
+            ip = cur_ip;
+            break;
         }
 
         /* Jcc rel8 (0x70..0x7F) as block terminator */

@@ -982,25 +982,67 @@ static int run_cpu_loop(R3_GuestImage *image,
     uint64_t trace_start = trace_env ? (uint64_t)strtoull(trace_env, NULL, 10) : 0;
 
     while (!cpu->halted && !atomic_load(&image->process_exited)) {
+        if (cpu->rip == R3_SIG_TRAMPOLINE_RIP) {
+            R3_SigFrame64 frame;
+            if (r3_mem_read(image, cpu->gpr[R3_REG_RSP], &frame, sizeof(frame))) {
+                cpu->rip = frame.rip;
+                cpu->rflags = frame.rflags;
+                for (int g = 0; g < 16; g++) cpu->gpr[g] = frame.gpr[g];
+                memcpy(cpu->xmm, frame.xmm, sizeof(cpu->xmm));
+                memcpy(cpu->fpu_st, frame.fpu_st, sizeof(cpu->fpu_st));
+                cpu->fpu_top = frame.fpu_top;
+                cpu->fpu_cw = frame.fpu_cw;
+                cpu->fpu_sw = frame.fpu_sw;
+                continue;
+            }
+        }
         uint64_t psig = atomic_load(&image->pending_signals);
         if (psig != 0 && !cpu->mode_32) {
             for (int sig = 1; sig < 64; sig++) {
                 if (psig & (1ULL << sig)) {
+                    R3_SigAction sa = {0, 0, 0, 0};
+                    if (image->sig_lock_init) pthread_mutex_lock(&image->sig_lock);
+                    sa = image->sigactions[sig];
+                    if (sa.handler > 1 && (sa.flags & 0x80000000ULL /* SA_RESETHAND */)) {
+                        image->sigactions[sig].handler = 0;
+                    }
+                    if (image->sig_lock_init) pthread_mutex_unlock(&image->sig_lock);
                     uint64_t mask = ~(1ULL << sig);
                     if ((atomic_fetch_and(&image->pending_signals, mask) & (1ULL << sig)) != 0) {
-                        R3_SigAction sa = image->sigactions[sig];
-                        if (sa.handler > 1 && sa.restorer != 0) {
-                            uint64_t frame[18];
-                            frame[0] = cpu->rip;
-                            frame[1] = cpu->rflags;
-                            for (int g = 0; g < 16; g++) frame[2 + g] = cpu->gpr[g];
-                            uint64_t new_sp = (cpu->gpr[R3_REG_RSP] - sizeof(frame) - 8) & ~15ULL;
-                            if (r3_mem_write(image, new_sp + 8, frame, sizeof(frame)) &&
-                                r3_mem_write_u64(image, new_sp, sa.restorer)) {
+                        if (sa.handler > 1) {
+                            R3_SigFrame64 frame;
+                            frame.rip = cpu->rip;
+                            frame.rflags = cpu->rflags;
+                            for (int g = 0; g < 16; g++) frame.gpr[g] = cpu->gpr[g];
+                            memcpy(frame.xmm, cpu->xmm, sizeof(frame.xmm));
+                            memcpy(frame.fpu_st, cpu->fpu_st, sizeof(frame.fpu_st));
+                            frame.fpu_top = cpu->fpu_top;
+                            frame.fpu_cw = cpu->fpu_cw;
+                            frame.fpu_sw = cpu->fpu_sw;
+
+                            /* Respect 128-byte System V AMD64 Red Zone and 16-byte stack alignment */
+                            uint64_t sp_base = cpu->gpr[R3_REG_RSP] - 128ULL;
+                            uint64_t si_va = 0, uc_va = 0;
+                            if (sa.flags & 0x04ULL /* SA_SIGINFO */) {
+                                sp_base = (sp_base - 128ULL) & ~15ULL;
+                                si_va = sp_base;
+                                uint8_t si_buf[128] = {0};
+                                int32_t s32 = sig;
+                                memcpy(si_buf, &s32, sizeof(s32));
+                                (void)r3_mem_write(image, si_va, si_buf, sizeof(si_buf));
+                                sp_base = (sp_base - 960ULL) & ~15ULL;
+                                uc_va = sp_base;
+                                uint8_t uc_buf[960] = {0};
+                                (void)r3_mem_write(image, uc_va, uc_buf, sizeof(uc_buf));
+                            }
+                            uint64_t new_sp = ((sp_base - sizeof(frame) - 8ULL) & ~15ULL) - 8ULL;
+                            uint64_t restorer = sa.restorer ? sa.restorer : R3_SIG_TRAMPOLINE_RIP;
+                            if (r3_mem_write(image, new_sp + 8ULL, &frame, sizeof(frame)) &&
+                                r3_mem_write_u64(image, new_sp, restorer)) {
                                 cpu->gpr[R3_REG_RSP] = new_sp;
                                 cpu->gpr[R3_REG_RDI] = (uint64_t)sig;
-                                cpu->gpr[R3_REG_RSI] = 0;
-                                cpu->gpr[R3_REG_RDX] = 0;
+                                cpu->gpr[R3_REG_RSI] = si_va;
+                                cpu->gpr[R3_REG_RDX] = uc_va;
                                 cpu->rip = sa.handler;
                             }
                         }
@@ -1205,16 +1247,18 @@ int r3_x86_64_run(R3_GuestImage *image,
 
     int rc = run_cpu_loop(image, &cpu, err_buf, err_buf_size);
 
-    /* If main thread exited via SYS_exit (not SYS_exit_group), wait for remaining pthreads */
-    if (rc == 0) {
-        if (cpu.clear_child_tid != 0 && !atomic_load(&image->process_exited)) {
-            r3_mem_write_u32(image, cpu.clear_child_tid, 0);
-            r3_futex_wake(image, cpu.clear_child_tid, 1);
-        }
-        atomic_fetch_sub(&image->active_threads, 1);
-        while (!atomic_load(&image->process_exited) && atomic_load(&image->active_threads) > 0) {
-            usleep(1000);
-        }
+    /* Drain all detached worker threads before returning so r3_elf_free() is UAF-safe */
+    if (rc != 0) {
+        atomic_store(&image->process_exited, true);
+        r3_futex_wake_all(image);
+    } else if (cpu.clear_child_tid != 0 && !atomic_load(&image->process_exited)) {
+        r3_mem_write_u32(image, cpu.clear_child_tid, 0);
+        r3_futex_wake(image, cpu.clear_child_tid, 1);
+    }
+    atomic_fetch_sub(&image->active_threads, 1);
+    while (atomic_load(&image->active_threads) > 0) {
+        if (rc == 0 && atomic_load(&image->process_exited)) break;
+        usleep(1000);
     }
 
     int final_code = atomic_load(&image->process_exited)

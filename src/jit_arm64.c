@@ -53,8 +53,12 @@ static R3_JitEntry *jit_compile_block(R3_JitContext *jit,
     (void)jit; (void)image; (void)start_rip; (void)mode_32;
     return NULL;
 #else
-    if (!jit->enabled || !jit->table || jit->code_used + 8192 > jit->code_cap) {
+    if (!jit->enabled || !jit->table) {
         return NULL;
+    }
+    if (jit->code_used + 8192 > jit->code_cap) {
+        memset(jit->table, 0, jit->table_cap * sizeof(R3_JitEntry));
+        jit->code_used = 0;
     }
 
     uint64_t ip = start_rip;

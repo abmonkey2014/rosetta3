@@ -90,6 +90,19 @@ typedef struct R3_X86_64_CPU {
 } R3_X86_64_CPU;
 
 /* Execute a loaded EM_X86_64 or EM_386 ELF guest image. Returns 0 on clean exit. */
+#define R3_SIG_TRAMPOLINE_RIP 0xFFFFFFFFFF000015ULL
+
+typedef struct R3_SigFrame64 {
+    uint64_t rip;
+    uint64_t rflags;
+    uint64_t gpr[16];
+    uint8_t  xmm[16][16];
+    double   fpu_st[8];
+    int32_t  fpu_top;
+    uint16_t fpu_cw;
+    uint16_t fpu_sw;
+} R3_SigFrame64;
+
 int r3_x86_64_run(R3_GuestImage *image,
                   bool trace,
                   int *out_exit_code,

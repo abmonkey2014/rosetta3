@@ -34,6 +34,7 @@ int64_t r3_syscall_aarch64(R3_GuestImage *image, R3_SyscallContext *ctx);
 
 /* Wake up to `max_wake` threads waiting on a guest futex address (used on thread exit). */
 int r3_futex_wake(R3_GuestImage *image, uint64_t uaddr, int max_wake);
+void r3_futex_wake_all(R3_GuestImage *image);
 
 /* Human-readable name for common Linux syscalls. */
 const char *r3_syscall_name_x86_64(uint64_t nr);

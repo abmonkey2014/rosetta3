@@ -181,6 +181,8 @@ typedef struct {
     /* Thread-safe guest memory & process-wide lifecycle state */
     pthread_rwlock_t mem_lock;
     bool lock_initialized;
+    pthread_mutex_t sig_lock;
+    bool sig_lock_init;
     atomic_bool process_exited;
     atomic_int  process_exit_code;
     atomic_int  next_tid;
@@ -208,6 +210,16 @@ int r3_elf_load(const char *path,
 
 /* Free all host allocations owned by the guest image. */
 void r3_elf_free(R3_GuestImage *image);
+void r3_clear_signal_image(R3_GuestImage *image);
+
+/* Map Linux PROT_* (PROT_READ=1, PROT_WRITE=2, PROT_EXEC=4) to ELF PF_* flags. */
+static inline uint32_t r3_prot_to_pf(uint64_t prot) {
+    uint32_t f = 0;
+    if (prot & 0x1ULL) f |= PF_R;
+    if (prot & 0x2ULL) f |= PF_W;
+    if (prot & 0x4ULL) f |= PF_X;
+    return f;
+}
 
 /* Print human-readable ELF32/ELF64 metadata summary. */
 void r3_elf_dump_info(const R3_GuestImage *image);

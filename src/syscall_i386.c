@@ -113,7 +113,8 @@ static int64_t sys_sendrecvmsg32(R3_GuestImage *image, int fd, uint64_t msg_va, 
         return -EFAULT;
     }
     struct iovec *hiov = iovlen > 0 ? calloc(iovlen, sizeof(struct iovec)) : NULL;
-    if (iovlen > 0 && !hiov) return -ENOMEM;
+    uint32_t *g_bases = iovlen > 0 ? calloc(iovlen, sizeof(uint32_t)) : NULL;
+    if (iovlen > 0 && (!hiov || !g_bases)) { free(hiov); free(g_bases); return -ENOMEM; }
     bool ok = true;
     for (uint32_t i = 0; i < iovlen; i++) {
         uint32_t base = 0, len = 0;
@@ -121,12 +122,21 @@ static int64_t sys_sendrecvmsg32(R3_GuestImage *image, int fd, uint64_t msg_va, 
             !r3_mem_read_u32(image, iov_va + i * 8 + 4, &len)) {
             ok = false; break;
         }
-        uint8_t *ptr = r3_mem_translate(image, base, len, is_recv);
-        if (!ptr && len > 0) { ok = false; break; }
-        hiov[i].iov_base = ptr;
+        g_bases[i] = base;
+        if (len > 0) {
+            hiov[i].iov_base = malloc(len);
+            if (!hiov[i].iov_base) { ok = false; break; }
+            if (!is_recv && !r3_mem_read(image, base, hiov[i].iov_base, len)) {
+                ok = false; break;
+            }
+        }
         hiov[i].iov_len = len;
     }
-    if (!ok) { free(hiov); return -EFAULT; }
+    if (!ok) {
+        for (uint32_t i = 0; i < iovlen; i++) free(hiov[i].iov_base);
+        free(hiov); free(g_bases);
+        return -EFAULT;
+    }
     int dflags = (flags & 0x40) ? MSG_DONTWAIT : 0;
 #ifdef _WIN32
     ssize_t n = 0;
@@ -150,7 +160,21 @@ static int64_t sys_sendrecvmsg32(R3_GuestImage *image, int fd, uint64_t msg_va, 
     ssize_t n = is_recv ? recvmsg(fd, &mh, dflags) : sendmsg(fd, &mh, dflags);
 #endif
     int e = errno;
+    if (n > 0 && is_recv) {
+        ssize_t rem = n;
+        for (uint32_t i = 0; i < iovlen && rem > 0; i++) {
+            size_t chunk = (size_t)rem < hiov[i].iov_len ? (size_t)rem : hiov[i].iov_len;
+            if (chunk > 0 && !r3_mem_write(image, g_bases[i], hiov[i].iov_base, chunk)) {
+                n = -1;
+                e = EFAULT;
+                break;
+            }
+            rem -= (ssize_t)chunk;
+        }
+    }
+    for (uint32_t i = 0; i < iovlen; i++) free(hiov[i].iov_base);
     free(hiov);
+    free(g_bases);
     if (n >= 0 && is_recv) {
         r3_mem_write_u32(image, msg_va + 20, 0); /* msg_controllen */
         r3_mem_write_u32(image, msg_va + 24, 0); /* msg_flags */
