@@ -6,7 +6,7 @@ endif
 CC := clang
 CFLAGS := -std=c11 -Wall -Wextra -O2 -Isrc
 OBJCFLAGS := -fobjc-arc -Wall -Wextra -O2 -Isrc
-LDFLAGS := -framework Foundation -framework AppKit -framework UniformTypeIdentifiers -framework CoreServices
+LDFLAGS := -framework Foundation -framework AppKit -framework UniformTypeIdentifiers -framework CoreServices -framework IOKit -framework CoreFoundation
 
 BUILD_DIR := build
 BIN := $(BUILD_DIR)/rosetta3

@@ -12,9 +12,13 @@ int64_t r3_cocoa_gui_dispatch(R3_GuestImage *image,
 
 #include <dirent.h>
 #include <errno.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/ps/IOPSKeys.h>
+#include <IOKit/ps/IOPowerSources.h>
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <poll.h>
+#include <sys/mount.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -598,6 +602,13 @@ static int open_virtual_proc(R3_GuestImage *image, const char *guest_path) {
                         (uint64_t)vmstat.speculative_count + (uint64_t)vmstat.purgeable_count) * pkb;
             if (avail_kb > total_kb) avail_kb = total_kb;
         }
+        uint64_t swap_total_kb = 0, swap_free_kb = 0;
+        struct xsw_usage xsw;
+        size_t xsz = sizeof(xsw);
+        if (sysctlbyname("vm.swapusage", &xsw, &xsz, NULL, 0) == 0) {
+            swap_total_kb = (uint64_t)xsw.xsu_total / 1024ULL;
+            swap_free_kb  = (uint64_t)xsw.xsu_avail / 1024ULL;
+        }
         len = (size_t)snprintf(content, sizeof(content),
                                "MemTotal:       %8llu kB\n"
                                "MemFree:        %8llu kB\n"
@@ -606,12 +617,14 @@ static int open_virtual_proc(R3_GuestImage *image, const char *guest_path) {
                                "Cached:         %8llu kB\n"
                                "Shmem:                 0 kB\n"
                                "SReclaimable:          0 kB\n"
-                               "SwapTotal:             0 kB\n"
-                               "SwapFree:              0 kB\n",
+                               "SwapTotal:      %8llu kB\n"
+                               "SwapFree:       %8llu kB\n",
                                (unsigned long long)total_kb,
                                (unsigned long long)free_kb,
                                (unsigned long long)avail_kb,
-                               (unsigned long long)cache_kb);
+                               (unsigned long long)cache_kb,
+                               (unsigned long long)swap_total_kb,
+                               (unsigned long long)swap_free_kb);
     } else if (strcmp(guest_path, "/proc/cpuinfo") == 0) {
         int ncpu = 4;
         size_t sz = sizeof(ncpu);
@@ -673,6 +686,96 @@ static int open_virtual_proc(R3_GuestImage *image, const char *guest_path) {
         len = (size_t)snprintf(content, sizeof(content), "%.2f %.2f\n", up, up);
     } else if (strcmp(guest_path, "/proc/sys/kernel/osrelease") == 0) {
         len = (size_t)snprintf(content, sizeof(content), "6.6.0-rosetta3\n");
+    } else if (strcmp(guest_path, "/proc/mounts") == 0 || strcmp(guest_path, "/etc/mtab") == 0) {
+        struct statfs *mnts = NULL;
+        int n = getmntinfo(&mnts, MNT_NOWAIT);
+        for (int i = 0; i < n && len + 256 < sizeof(content); i++) {
+            /* Expose primary APFS / local volumes cleanly */
+            if (strcmp(mnts[i].f_mntonname, "/") != 0 &&
+                strncmp(mnts[i].f_mntonname, "/Volumes/", 9) != 0) {
+                continue;
+            }
+            const char *opts = (mnts[i].f_flags & MNT_RDONLY) ? "ro" : "rw";
+            len += (size_t)snprintf(content + len, sizeof(content) - len,
+                                    "%s %s %s %s 0 0\n",
+                                    mnts[i].f_mntfromname, mnts[i].f_mntonname,
+                                    mnts[i].f_fstypename, opts);
+        }
+    } else if (strcmp(guest_path, "/etc/os-release") == 0 || strcmp(guest_path, "/usr/lib/os-release") == 0) {
+        char osver[64] = "26";
+        size_t osz = sizeof(osver);
+        sysctlbyname("kern.osproductversion", osver, &osz, NULL, 0);
+        len = (size_t)snprintf(content, sizeof(content),
+                               "NAME=\"macOS (Rosetta3)\"\n"
+                               "PRETTY_NAME=\"macOS %s (Rosetta3)\"\n"
+                               "ID=macos\n"
+                               "VERSION_ID=\"%s\"\n",
+                               osver, osver);
+    } else if (strcmp(guest_path, "/sys/devices/virtual/dmi/id/product_name") == 0) {
+        char model[128] = "Apple Silicon Mac";
+        size_t msz = sizeof(model);
+        sysctlbyname("hw.model", model, &msz, NULL, 0);
+        len = (size_t)snprintf(content, sizeof(content), "%s\n", model);
+    } else if (strcmp(guest_path, "/sys/devices/virtual/dmi/id/sys_vendor") == 0) {
+        len = (size_t)snprintf(content, sizeof(content), "Apple Inc.\n");
+    } else if (strcmp(guest_path, "/sys/devices/virtual/dmi/id/product_family") == 0) {
+        len = (size_t)snprintf(content, sizeof(content), "Mac\n");
+    } else if (strncmp(guest_path, "/sys/class/power_supply", 23) == 0) {
+        int cap = -1;
+        char status_str[32] = "Unknown";
+        CFTypeRef blob = IOPSCopyPowerSourcesInfo();
+        if (blob) {
+            CFArrayRef list = IOPSCopyPowerSourcesList(blob);
+            if (list && CFArrayGetCount(list) > 0) {
+                CFDictionaryRef ps = IOPSGetPowerSourceDescription(blob, CFArrayGetValueAtIndex(list, 0));
+                if (ps) {
+                    CFNumberRef cur = CFDictionaryGetValue(ps, CFSTR(kIOPSCurrentCapacityKey));
+                    CFNumberRef max = CFDictionaryGetValue(ps, CFSTR(kIOPSMaxCapacityKey));
+                    int cval = 0, mval = 100;
+                    if (cur && CFNumberGetValue(cur, kCFNumberIntType, &cval) &&
+                        max && CFNumberGetValue(max, kCFNumberIntType, &mval) && mval > 0) {
+                        cap = (cval * 100) / mval;
+                    }
+                    CFBooleanRef chg = CFDictionaryGetValue(ps, CFSTR(kIOPSIsChargingKey));
+                    CFBooleanRef charged = CFDictionaryGetValue(ps, CFSTR(kIOPSIsChargedKey));
+                    if (charged && CFBooleanGetValue(charged)) snprintf(status_str, sizeof(status_str), "Full");
+                    else if (chg && CFBooleanGetValue(chg)) snprintf(status_str, sizeof(status_str), "Charging");
+                    else snprintf(status_str, sizeof(status_str), "Discharging");
+                }
+            }
+            if (list) CFRelease(list);
+            CFRelease(blob);
+        }
+        if (cap < 0) return -1;
+        if (strcmp(guest_path, "/sys/class/power_supply") == 0 ||
+            strcmp(guest_path, "/sys/class/power_supply/") == 0) {
+            mkdir("/tmp/r3_ps", 0755);
+            mkdir("/tmp/r3_ps/BAT0", 0755);
+            return open("/tmp/r3_ps", O_RDONLY | O_DIRECTORY);
+        }
+        if (strcmp(guest_path, "/sys/class/power_supply/BAT0") == 0 ||
+            strcmp(guest_path, "/sys/class/power_supply/BAT0/") == 0) {
+            mkdir("/tmp/r3_ps", 0755);
+            mkdir("/tmp/r3_ps/BAT0", 0755);
+            return open("/tmp/r3_ps/BAT0", O_RDONLY | O_DIRECTORY);
+        }
+        if (strcmp(guest_path, "/sys/class/power_supply/BAT0/scope") == 0) {
+            len = (size_t)snprintf(content, sizeof(content), "System\n");
+        } else if (strcmp(guest_path, "/sys/class/power_supply/BAT0/type") == 0) {
+            len = (size_t)snprintf(content, sizeof(content), "Battery\n");
+        } else if (strcmp(guest_path, "/sys/class/power_supply/BAT0/present") == 0) {
+            len = (size_t)snprintf(content, sizeof(content), "1\n");
+        } else if (strcmp(guest_path, "/sys/class/power_supply/BAT0/capacity") == 0) {
+            len = (size_t)snprintf(content, sizeof(content), "%d\n", cap);
+        } else if (strcmp(guest_path, "/sys/class/power_supply/BAT0/status") == 0) {
+            len = (size_t)snprintf(content, sizeof(content), "%s\n", status_str);
+        } else if (strcmp(guest_path, "/sys/class/power_supply/BAT0/model_name") == 0) {
+            len = (size_t)snprintf(content, sizeof(content), "Apple Internal Battery\n");
+        } else if (strcmp(guest_path, "/sys/class/power_supply/BAT0/manufacturer") == 0) {
+            len = (size_t)snprintf(content, sizeof(content), "Apple\n");
+        } else {
+            return -1;
+        }
     } else {
         return -1;
     }
@@ -821,7 +924,25 @@ static int64_t sys_openat(R3_GuestImage *image, int dirfd, uint64_t path_addr, i
     if (!copy_guest_cstr(image, path_addr, raw_path, sizeof(raw_path))) {
         return -EFAULT;
     }
-    if (strncmp(raw_path, "/proc/", 6) == 0 && strcmp(raw_path, "/proc/self/exe") != 0) {
+    if (dirfd >= 0 && raw_path[0] != '/') {
+        char dirpath[1024] = {0};
+        if (fcntl(dirfd, F_GETPATH, dirpath) == 0 && strstr(dirpath, "/r3_ps") != NULL) {
+            char vpath[1280];
+            if (strstr(dirpath, "/BAT0") != NULL) {
+                snprintf(vpath, sizeof(vpath), "/sys/class/power_supply/BAT0/%s", raw_path);
+            } else {
+                snprintf(vpath, sizeof(vpath), "/sys/class/power_supply/%s", raw_path);
+            }
+            int vfd = open_virtual_proc(image, vpath);
+            if (vfd >= 0) return vfd;
+        }
+    }
+    if ((strncmp(raw_path, "/proc/", 6) == 0 && strcmp(raw_path, "/proc/self/exe") != 0) ||
+        strncmp(raw_path, "/sys/class/power_supply", 23) == 0 ||
+        strncmp(raw_path, "/sys/devices/virtual/dmi/id/", 28) == 0 ||
+        strcmp(raw_path, "/etc/mtab") == 0 ||
+        strcmp(raw_path, "/etc/os-release") == 0 ||
+        strcmp(raw_path, "/usr/lib/os-release") == 0) {
         int vfd = open_virtual_proc(image, raw_path);
         if (vfd >= 0) return vfd;
     }
@@ -1868,6 +1989,46 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             ret = sys_sysinfo(image, ctx->args[0], false);
             break;
         case 110: ret = (int64_t)getppid(); break;
+        case 137: /* statfs */
+        case 138: /* fstatfs */ {
+            struct statfs sfs;
+            int rc = -1;
+            if (ctx->number == 137) {
+                char raw[1024], path[1024];
+                if (!copy_guest_cstr(image, ctx->args[0], raw, sizeof(raw))) { ret = -EFAULT; break; }
+                resolve_guest_path(image, raw, path, sizeof(path));
+                rc = statfs(path, &sfs);
+            } else {
+                rc = fstatfs((int)ctx->args[0], &sfs);
+            }
+            if (rc != 0) { ret = map_darwin_errno(errno); break; }
+            struct {
+                int64_t  f_type;
+                int64_t  f_bsize;
+                uint64_t f_blocks;
+                uint64_t f_bfree;
+                uint64_t f_bavail;
+                uint64_t f_files;
+                uint64_t f_ffree;
+                int32_t  f_fsid[2];
+                int64_t  f_namelen;
+                int64_t  f_frsize;
+                int64_t  f_flags;
+                int64_t  f_spare[4];
+            } lsfs;
+            memset(&lsfs, 0, sizeof(lsfs));
+            lsfs.f_type    = 0xEF53; /* ext4/APFS generic positive fs magic */
+            lsfs.f_bsize   = (int64_t)sfs.f_bsize;
+            lsfs.f_blocks  = sfs.f_blocks;
+            lsfs.f_bfree   = sfs.f_bfree;
+            lsfs.f_bavail  = sfs.f_bavail;
+            lsfs.f_files   = sfs.f_files;
+            lsfs.f_ffree   = sfs.f_ffree;
+            lsfs.f_namelen = 255;
+            lsfs.f_frsize  = (int64_t)sfs.f_bsize;
+            ret = r3_mem_write(image, ctx->args[1], &lsfs, sizeof(lsfs)) ? 0 : -EFAULT;
+            break;
+        }
         case 115: /* getgroups */ {
             int size = (int)ctx->args[0];
             uint64_t list_addr = ctx->args[1];

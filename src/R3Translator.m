@@ -238,11 +238,19 @@ static BOOL isELFMagicAtPath(NSString *path) {
         argv[i] = fullArgs[(NSUInteger)i].UTF8String;
     }
     const char *hostDisplay = getenv("DISPLAY");
-    char displayEnv[256] = {0};
-    const char *envp[4];
+    const char *hostShell   = getenv("SHELL");
+    const char *hostUser    = getenv("USER");
+    const char *hostHome    = getenv("HOME");
+    const char *hostTerm    = getenv("TERM");
+    char displayEnv[256] = {0}, shellEnv[256] = {0}, userEnv[128] = {0}, homeEnv[512] = {0}, termEnv[128] = {0};
+    const char *envp[10];
     int envIdx = 0;
-    envp[envIdx++] = "TERM=xterm-256color";
+    snprintf(termEnv, sizeof(termEnv), "TERM=%s", (hostTerm && hostTerm[0]) ? hostTerm : "xterm-256color");
+    envp[envIdx++] = termEnv;
     envp[envIdx++] = "PATH=/usr/bin:/bin";
+    if (hostShell && hostShell[0]) { snprintf(shellEnv, sizeof(shellEnv), "SHELL=%s", hostShell); envp[envIdx++] = shellEnv; }
+    if (hostUser && hostUser[0])   { snprintf(userEnv, sizeof(userEnv), "USER=%s", hostUser); envp[envIdx++] = userEnv; }
+    if (hostHome && hostHome[0])   { snprintf(homeEnv, sizeof(homeEnv), "HOME=%s", hostHome); envp[envIdx++] = homeEnv; }
     if (hostDisplay && hostDisplay[0] != '\0') {
         snprintf(displayEnv, sizeof(displayEnv), "DISPLAY=%s", hostDisplay);
         envp[envIdx++] = displayEnv;

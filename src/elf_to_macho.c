@@ -274,7 +274,7 @@ int r3_convert_elf_to_macho(const char *elf_path,
              "\"%s/build/R3CocoaBridge.o\" \"%s/build/R3Translator.o\" "
              "\"%s\" "
              "-Wl,-sectcreate,__ROSETTA,__elf,\"%s\" "
-             "-framework Foundation -framework AppKit -framework UniformTypeIdentifiers -framework CoreServices "
+             "-framework Foundation -framework AppKit -framework UniformTypeIdentifiers -framework CoreServices -framework IOKit -framework CoreFoundation "
              "-o \"%s\" && "
              "codesign --force --entitlements \"%s/entitlements.plist\" --sign - \"%s\"",
              rosetta_root,
