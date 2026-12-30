@@ -57,12 +57,17 @@ static char **build_rosetta_argv(const char *r3_bin, const char *elf_path, char 
     if (argv) {
         while (argv[argc] != NULL) argc++;
     }
-    /* [rosetta3, elf_path, argv[1], argv[2], ..., NULL] */
-    char **new_argv = calloc(argc + 3, sizeof(char *));
+    /* [rosetta3, --argv0, argv[0], elf_path, argv[1], argv[2], ..., NULL] */
+    bool has_argv0 = (argc > 0 && argv[0] != NULL && argv[0][0] != '\0');
+    char **new_argv = calloc(argc + 5, sizeof(char *));
     if (!new_argv) return NULL;
-    new_argv[0] = (char *)r3_bin;
-    new_argv[1] = (char *)elf_path;
-    size_t out_i = 2;
+    size_t out_i = 0;
+    new_argv[out_i++] = (char *)r3_bin;
+    if (has_argv0) {
+        new_argv[out_i++] = "--argv0";
+        new_argv[out_i++] = argv[0];
+    }
+    new_argv[out_i++] = (char *)elf_path;
     for (size_t i = 1; i < argc; i++) {
         new_argv[out_i++] = argv[i];
     }

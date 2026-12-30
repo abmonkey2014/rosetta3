@@ -48,17 +48,19 @@ cat > "$PLIST" <<EOF
   <key>ProgramArguments</key><array>
     <string>/usr/local/bin/rosetta3-watcher</string>
   </array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
+  <key>RunAtLoad</key><false/>
+  <key>KeepAlive</key><false/>
   <key>StandardErrorPath</key><string>$USER_HOME/Library/Logs/rosetta3-watcher.log</string>
 </dict></plist>
 EOF
 chown "$CONSOLE_USER" "$PLIST" 2>/dev/null || true
 
-USER_UID=$(id -u "$CONSOLE_USER" 2>/dev/null || true)
-if [ -n "$USER_UID" ]; then
-    launchctl bootout "gui/$USER_UID" "$PLIST" 2>/dev/null || true
-    launchctl bootstrap "gui/$USER_UID" "$PLIST" 2>/dev/null || true
+if [ "${R3_ENABLE_WATCHER:-0}" = "1" ]; then
+    USER_UID=$(id -u "$CONSOLE_USER" 2>/dev/null || true)
+    if [ -n "$USER_UID" ]; then
+        launchctl bootout "gui/$USER_UID" "$PLIST" 2>/dev/null || true
+        launchctl bootstrap "gui/$USER_UID" "$PLIST" 2>/dev/null || true
+    fi
 fi
 
 # Add zsh .elf hook to ~/.zshrc if not present

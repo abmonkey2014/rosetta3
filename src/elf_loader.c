@@ -493,40 +493,22 @@ static int setup_initial_stack(R3_GuestImage *image,
     return 0;
 }
 
-static bool find_sysroot_in_dir(const char *dir, const char *interp_rel,
-                                char *out_sysroot, size_t out_sz, int depth) {
-    if (depth > 5) return false;
-    char probe[1024];
-    snprintf(probe, sizeof(probe), "%s%s", dir, interp_rel);
-    if (access(probe, R_OK) == 0) {
-        snprintf(out_sysroot, out_sz, "%s", dir);
-        return true;
-    }
-    DIR *d = opendir(dir);
-    if (!d) return false;
-    struct dirent *ent;
-    while ((ent = readdir(d)) != NULL) {
-        if (ent->d_name[0] == '.') continue;
-        if (strcmp(ent->d_name, "Library") == 0 || strcmp(ent->d_name, "Applications") == 0) continue;
-        char sub[1024];
-        snprintf(sub, sizeof(sub), "%s/%s", dir, ent->d_name);
-#ifdef _WIN32
-        struct stat st;
-        if (stat(sub, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
-#else
-        if (ent->d_type != DT_DIR && ent->d_type != DT_UNKNOWN) continue;
-#endif
-        if (find_sysroot_in_dir(sub, interp_rel, out_sysroot, out_sz, depth + 1)) {
-            closedir(d);
-            return true;
-        }
-    }
-    closedir(d);
-    return false;
+static bool validate_elf_phdrs(uint64_t phoff, uint16_t phnum, uint16_t phentsize,
+                               size_t expected_phentsize, size_t file_sz) {
+    if (phnum == 0) return true;
+    if ((size_t)phentsize != expected_phentsize) return false;
+    if (phoff > file_sz) return false;
+    uint64_t total = (uint64_t)phnum * (uint64_t)phentsize;
+    return total <= (uint64_t)(file_sz - phoff);
+}
+
+static bool validate_pt_load(uint64_t offset, uint64_t filesz, uint64_t memsz, size_t file_sz) {
+    if (filesz > memsz) return false;
+    if (offset > file_sz) return false;
+    return filesz <= (uint64_t)(file_sz - offset);
 }
 
 static void select_sysroot_for_interp(R3_GuestImage *image) {
-    const char *home = getenv("HOME");
     const char *candidates[4];
     int n = 0;
 
@@ -545,11 +527,6 @@ static void select_sysroot_for_interp(R3_GuestImage *image) {
         snprintf(probe, sizeof(probe), "%s%s", candidates[i], image->interp_path);
         if (access(probe, R_OK) == 0) {
             snprintf(image->sysroot, sizeof(image->sysroot), "%s", candidates[i]);
-            return;
-        }
-    }
-    if (home && home[0]) {
-        if (find_sysroot_in_dir(home, image->interp_path, image->sysroot, sizeof(image->sysroot), 0)) {
             return;
         }
     }
@@ -594,6 +571,10 @@ static void load_dynamic_interpreter(R3_GuestImage *out_image) {
     if (lclass == ELFCLASS32 && out_image->is_32bit) {
         R3_Elf32_Ehdr leh32;
         memcpy(&leh32, lbuf, sizeof(leh32));
+        if (!validate_elf_phdrs(leh32.e_phoff, leh32.e_phnum, leh32.e_phentsize, sizeof(R3_Elf32_Phdr), lsz)) {
+            free(lbuf);
+            return;
+        }
         uint64_t ibase = R3_INTERP_BASE32;
         out_image->interp_base = ibase;
         out_image->interp_entry = ibase + leh32.e_entry;
@@ -601,18 +582,22 @@ static void load_dynamic_interpreter(R3_GuestImage *out_image) {
             R3_Elf32_Phdr lph;
             memcpy(&lph, lbuf + leh32.e_phoff + (size_t)i * leh32.e_phentsize, sizeof(lph));
             if (lph.p_type != PT_LOAD) continue;
+            if (!validate_pt_load(lph.p_offset, lph.p_filesz, lph.p_memsz, lsz)) continue;
             uint64_t va = ibase + lph.p_vaddr;
             uint64_t ps = align_down(va, R3_PAGE_SIZE);
             uint64_t pe = align_up(va + lph.p_memsz, R3_PAGE_SIZE);
             uint8_t *hmem = NULL;
-            if (add_segment(out_image, ps, pe - ps, lph.p_flags | PF_W, &hmem) == 0 &&
-                lph.p_filesz > 0 && lph.p_offset + lph.p_filesz <= lsz) {
+            if (add_segment(out_image, ps, pe - ps, lph.p_flags | PF_W, &hmem) == 0 && lph.p_filesz > 0) {
                 memcpy(hmem + (va - ps), lbuf + lph.p_offset, (size_t)lph.p_filesz);
             }
         }
     } else if (lclass == ELFCLASS64 && !out_image->is_32bit && lsz >= sizeof(R3_Elf64_Ehdr)) {
         R3_Elf64_Ehdr leh;
         memcpy(&leh, lbuf, sizeof(leh));
+        if (!validate_elf_phdrs(leh.e_phoff, leh.e_phnum, leh.e_phentsize, sizeof(R3_Elf64_Phdr), lsz)) {
+            free(lbuf);
+            return;
+        }
         uint64_t ibase = R3_INTERP_BASE64;
         out_image->interp_base = ibase;
         out_image->interp_entry = ibase + leh.e_entry;
@@ -620,12 +605,12 @@ static void load_dynamic_interpreter(R3_GuestImage *out_image) {
             R3_Elf64_Phdr lph;
             memcpy(&lph, lbuf + leh.e_phoff + (size_t)i * leh.e_phentsize, sizeof(lph));
             if (lph.p_type != PT_LOAD) continue;
+            if (!validate_pt_load(lph.p_offset, lph.p_filesz, lph.p_memsz, lsz)) continue;
             uint64_t va = ibase + lph.p_vaddr;
             uint64_t ps = align_down(va, R3_PAGE_SIZE);
             uint64_t pe = align_up(va + lph.p_memsz, R3_PAGE_SIZE);
             uint8_t *hmem = NULL;
-            if (add_segment(out_image, ps, pe - ps, lph.p_flags | PF_W, &hmem) == 0 &&
-                lph.p_filesz > 0 && lph.p_offset + lph.p_filesz <= lsz) {
+            if (add_segment(out_image, ps, pe - ps, lph.p_flags | PF_W, &hmem) == 0 && lph.p_filesz > 0) {
                 memcpy(hmem + (va - ps), lbuf + lph.p_offset, (size_t)lph.p_filesz);
             }
         }
@@ -775,10 +760,10 @@ int r3_elf_load(const char *path,
     }
 
     size_t phdr_stride = out_image->is_32bit ? sizeof(R3_Elf32_Phdr) : sizeof(R3_Elf64_Phdr);
-    if (eh->e_phoff + (uint64_t)eh->e_phnum * phdr_stride > file_sz) {
+    if (!validate_elf_phdrs(eh->e_phoff, eh->e_phnum, eh->e_phentsize, phdr_stride, file_sz)) {
         free(file_buf);
         r3_elf_free(out_image);
-        set_err(err_buf, err_buf_size, "Program header table extends past end of file");
+        set_err(err_buf, err_buf_size, "Invalid or truncated ELF program header table");
         return -ENOEXEC;
     }
 
@@ -821,7 +806,7 @@ int r3_elf_load(const char *path,
     for (uint16_t i = 0; i < eh->e_phnum; i++) {
         const R3_Elf64_Phdr *ph = &out_image->phdrs[i];
 
-        if (ph->p_type == PT_INTERP && ph->p_offset + ph->p_filesz <= file_sz) {
+        if (ph->p_type == PT_INTERP && ph->p_offset <= file_sz && ph->p_filesz <= file_sz - ph->p_offset) {
             out_image->has_interp = true;
             size_t copy_len = ph->p_filesz < sizeof(out_image->interp_path) - 1
                                   ? (size_t)ph->p_filesz
@@ -838,10 +823,10 @@ int r3_elf_load(const char *path,
             continue;
         }
 
-        if (ph->p_offset + ph->p_filesz > file_sz) {
+        if (!validate_pt_load(ph->p_offset, ph->p_filesz, ph->p_memsz, file_sz)) {
             free(file_buf);
             r3_elf_free(out_image);
-            set_err(err_buf, err_buf_size, "PT_LOAD segment extends past end of file");
+            set_err(err_buf, err_buf_size, "Invalid PT_LOAD segment bounds (p_filesz > p_memsz or past EOF)");
             return -ENOEXEC;
         }
 
@@ -885,21 +870,28 @@ int r3_elf_load(const char *path,
         load_dynamic_interpreter(out_image);
     }
 
-    /* Setup Default Sysroot if present in env or home directory */
+    /* Setup explicit Sysroot from env only */
     if (out_image->sysroot[0] == '\0') {
         const char *env_sr = out_image->is_32bit ? getenv("ROSETTA3_SYSROOT32") : getenv("ROSETTA3_SYSROOT");
         if (env_sr && env_sr[0]) {
             snprintf(out_image->sysroot, sizeof(out_image->sysroot), "%s", env_sr);
-        } else {
-            const char *home = getenv("HOME");
-            if (home && home[0]) {
-                const char *probe_rel = out_image->is_32bit ? "/lib/ld-musl-i386.so.1" : "/lib/ld-musl-x86_64.so.1";
-                find_sysroot_in_dir(home, probe_rel, out_image->sysroot, sizeof(out_image->sysroot), 0);
-            }
         }
     }
 
-    if (setup_initial_stack(out_image, argc, argv, envp) != 0) {
+    const char *argv0_override = getenv("ROSETTA3_ARGV0");
+    const char **mod_argv = NULL;
+    const char *const *use_argv = argv;
+    if (argv0_override && argv0_override[0] != '\0' && argc > 0 && argv) {
+        mod_argv = calloc((size_t)argc + 1, sizeof(char *));
+        if (mod_argv) {
+            mod_argv[0] = argv0_override;
+            for (int i = 1; i < argc; i++) mod_argv[i] = argv[i];
+            use_argv = mod_argv;
+        }
+    }
+    int stack_rc = setup_initial_stack(out_image, argc, use_argv, envp);
+    free(mod_argv);
+    if (stack_rc != 0) {
         r3_elf_free(out_image);
         set_err(err_buf, err_buf_size, "Failed to initialize guest stack");
         return -ENOMEM;

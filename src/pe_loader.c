@@ -125,6 +125,13 @@ int r3_pe_load(const char *path,
         return -ENOEXEC;
     }
 
+    uint16_t min_opt_sz = is_pe32_plus ? 112 : 96;
+    if (opt_sz < min_opt_sz) {
+        free(buf);
+        snprintf(err_buf, err_buf_size, "PE optional header too small (%u < %u)", opt_sz, min_opt_sz);
+        return -ENOEXEC;
+    }
+
     uint32_t entry_rva   = rd32(opt + 16);
     uint64_t image_base  = is_pe32_plus ? rd64(opt + 24) : rd32(opt + 28);
     uint32_t size_image  = rd32(opt + 56);
@@ -132,8 +139,9 @@ int r3_pe_load(const char *path,
     uint32_t num_rvas    = is_pe32_plus ? rd32(opt + 108) : rd32(opt + 92);
     const uint8_t *ddir  = is_pe32_plus ? (opt + 112) : (opt + 96);
 
-    uint32_t import_rva = (num_rvas >= 2) ? rd32(ddir + 8) : 0;
-    uint32_t import_sz  = (num_rvas >= 2) ? rd32(ddir + 12) : 0;
+    bool has_import_dir = (num_rvas >= 2 && opt_sz >= min_opt_sz + 16);
+    uint32_t import_rva = has_import_dir ? rd32(ddir + 8) : 0;
+    uint32_t import_sz  = has_import_dir ? rd32(ddir + 12) : 0;
 
     out_image->is_32bit = is_pe32;
     out_image->header.e_machine = is_pe32 ? EM_386 : EM_X86_64;

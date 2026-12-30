@@ -152,6 +152,13 @@ int main(int argc, const char *argv[]) {
                 noRosetta2 = YES;
                 useRosetta2 = NO;
                 binaryIdx++;
+            } else if ([flag isEqualToString:@"--argv0"]) {
+                if (binaryIdx + 1 >= argc) {
+                    printUsage(argv[0]);
+                    return 1;
+                }
+                setenv("ROSETTA3_ARGV0", argv[binaryIdx + 1], 1);
+                binaryIdx += 2;
             } else if ([flag isEqualToString:@"--fix-elf"]) {
                 if (binaryIdx + 1 >= argc) {
                     printUsage(argv[0]);

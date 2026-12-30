@@ -1,6 +1,45 @@
 #include "syscall_internal.h"
 #ifndef _WIN32
 #include <sys/ioctl.h>
+#include <termios.h>
+#endif
+
+#ifndef _WIN32
+static int r3_translate_linux_signal(int lsig) {
+    if (lsig <= 0) return lsig;
+    switch (lsig) {
+        case 1:  return SIGHUP;
+        case 2:  return SIGINT;
+        case 3:  return SIGQUIT;
+        case 4:  return SIGILL;
+        case 5:  return SIGTRAP;
+        case 6:  return SIGABRT;
+        case 7:  return SIGBUS;
+        case 8:  return SIGFPE;
+        case 9:  return SIGKILL;
+        case 10: return SIGUSR1;
+        case 11: return SIGSEGV;
+        case 12: return SIGUSR2;
+        case 13: return SIGPIPE;
+        case 14: return SIGALRM;
+        case 15: return SIGTERM;
+        case 17: return SIGCHLD;
+        case 18: return SIGCONT;
+        case 19: return SIGSTOP;
+        case 20: return SIGTSTP;
+        case 21: return SIGTTIN;
+        case 22: return SIGTTOU;
+        case 23: return SIGURG;
+        case 24: return SIGXCPU;
+        case 25: return SIGXFSZ;
+        case 26: return SIGVTALRM;
+        case 27: return SIGPROF;
+        case 28: return SIGWINCH;
+        case 29: return SIGIO;
+        case 31: return SIGSYS;
+        default: return -1;
+    }
+}
 #endif
 
 const char *r3_syscall_name_x86_64(uint64_t nr) {
@@ -160,12 +199,24 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
         case 11: /* munmap */
         case 13: /* rt_sigaction */
         case 14: /* rt_sigprocmask */
-        case 105: /* setuid */
-        case 106: /* setgid */
         case 131: /* sigaltstack */
         case 157: /* prctl */
         case 273: /* set_robust_list */
             ret = 0;
+            break;
+        case 105: /* setuid */
+#ifdef _WIN32
+            ret = (ctx->args[0] == 1000) ? 0 : -EPERM;
+#else
+            ret = setuid((uid_t)ctx->args[0]) < 0 ? r3_map_darwin_errno(errno) : 0;
+#endif
+            break;
+        case 106: /* setgid */
+#ifdef _WIN32
+            ret = (ctx->args[0] == 1000) ? 0 : -EPERM;
+#else
+            ret = setgid((gid_t)ctx->args[0]) < 0 ? r3_map_darwin_errno(errno) : 0;
+#endif
             break;
         case 334: /* rseq: returning -ENOSYS cleanly lets glibc 2.35+ fall back gracefully */
             ret = -LINUX_ENOSYS;
@@ -183,10 +234,37 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
                     ret = -ENOTTY;
                 }
             } else if (req == 0x5401 /* Linux TCGETS */) {
-                if (isatty(fd)) {
-                    uint8_t tios[60];
-                    memset(tios, 0, sizeof(tios));
-                    ret = r3_mem_write(image, argp, tios, sizeof(tios)) ? 0 : -EFAULT;
+                struct termios t;
+                if (tcgetattr(fd, &t) == 0) {
+                    struct {
+                        uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
+                        uint8_t  c_line;
+                        uint8_t  c_cc[32];
+                        uint32_t c_ispeed, c_ospeed;
+                    } lt;
+                    memset(&lt, 0, sizeof(lt));
+                    if (t.c_iflag & ICRNL) lt.c_iflag |= 0x0100U;
+                    if (t.c_iflag & IXON)  lt.c_iflag |= 0x0400U;
+                    if (t.c_oflag & OPOST) lt.c_oflag |= 0x0001U;
+                    if (t.c_oflag & ONLCR) lt.c_oflag |= 0x0004U;
+                    lt.c_cflag = 0x00BFU; /* CS8 | CREAD | B38400 */
+                    if (t.c_lflag & ISIG)   lt.c_lflag |= 0x0001U;
+                    if (t.c_lflag & ICANON) lt.c_lflag |= 0x0002U;
+                    if (t.c_lflag & ECHO)   lt.c_lflag |= 0x0008U;
+                    if (t.c_lflag & ECHOE)  lt.c_lflag |= 0x0010U;
+                    if (t.c_lflag & ECHOK)  lt.c_lflag |= 0x0020U;
+                    if (t.c_lflag & IEXTEN) lt.c_lflag |= 0x8000U;
+                    lt.c_cc[0] = t.c_cc[VINTR];
+                    lt.c_cc[1] = t.c_cc[VQUIT];
+                    lt.c_cc[2] = t.c_cc[VERASE];
+                    lt.c_cc[3] = t.c_cc[VKILL];
+                    lt.c_cc[4] = t.c_cc[VEOF];
+                    lt.c_cc[5] = t.c_cc[VTIME];
+                    lt.c_cc[6] = t.c_cc[VMIN];
+                    lt.c_cc[8] = t.c_cc[VSTART];
+                    lt.c_cc[9] = t.c_cc[VSTOP];
+                    lt.c_cc[10] = t.c_cc[VSUSP];
+                    ret = r3_mem_write(image, argp, &lt, sizeof(lt)) ? 0 : -EFAULT;
                 } else {
                     ret = -ENOTTY;
                 }
@@ -503,14 +581,16 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
         case 62: /* kill */
         case 200: /* tkill */
         case 234: /* tgkill */ {
-            int sig = (ctx->number == 234) ? (int)ctx->args[2] : (int)ctx->args[1];
-            if (sig == 0) { ret = 0; break; }
+            int lsig = (ctx->number == 234) ? (int)ctx->args[2] : (int)ctx->args[1];
+            if (lsig < 0 || lsig > 64) { ret = -LINUX_EINVAL; break; }
 #ifdef _WIN32
-            ret = 0;
+            ret = (lsig == 0) ? 0 : -LINUX_ENOSYS;
 #else
-            pid_t pid = (ctx->number == 234) ? (pid_t)ctx->args[0] : (pid_t)ctx->args[0];
-            if (pid <= 0) pid = getpid();
-            ret = kill(pid, sig) < 0 ? r3_map_darwin_errno(errno) : 0;
+            int hsig = (lsig == 0) ? 0 : r3_translate_linux_signal(lsig);
+            if (hsig < 0) { ret = -LINUX_EINVAL; break; }
+            pid_t pid = (pid_t)(int)ctx->args[0];
+            if (ctx->number != 62 && pid <= 0) pid = getpid();
+            ret = kill(pid, hsig) < 0 ? r3_map_darwin_errno(errno) : 0;
 #endif
             break;
         }

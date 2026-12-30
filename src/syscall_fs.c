@@ -469,8 +469,12 @@ int64_t r3_sys_mmap(R3_GuestImage *image,
     if (length == 0) return -LINUX_EINVAL;
     if (image->is_32bit) addr &= 0xFFFFFFFFULL;
 
-    bool is_fixed = (map_flags & 0x10 /* Linux MAP_FIXED */) != 0;
-    bool is_anon  = (map_flags & 0x20 /* Linux MAP_ANONYMOUS */) != 0;
+    bool is_shared = (map_flags & 0x01 /* Linux MAP_SHARED */) != 0;
+    bool is_fixed  = (map_flags & 0x10 /* Linux MAP_FIXED */) != 0;
+    bool is_anon   = (map_flags & 0x20 /* Linux MAP_ANONYMOUS */) != 0;
+    if (is_shared && !is_anon && fd >= 0) {
+        return -95; /* -LINUX_EOPNOTSUPP: prevent silent data loss on unbacked shared file writes */
+    }
     uint64_t aligned_len = (length + 4095ULL) & ~4095ULL;
     uint32_t flags = (uint32_t)(prot & (PF_R | PF_W | PF_X));
     if (flags == 0) flags = PF_R | PF_W;

@@ -31,7 +31,9 @@ OBJC_SRCS := src/R3CocoaBridge.m src/R3Translator.m src/main.m
 C_OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(C_SRCS))
 OBJC_OBJS := $(patsubst src/%.m,$(BUILD_DIR)/%.o,$(OBJC_SRCS))
 
-.PHONY: all app hook watcher install test test-hook pkg-tool mac-intel pkg-intel win64 win32 msi msi-x86 pkg dist clean
+.PHONY: all app hook watcher install test test-hook pkg-tool mac-intel pkg-intel win64 win32 msi msi-x86 pkg dist clean FORCE
+
+FORCE:
 
 ifeq ($(ARCH),arm64)
 R2_HELPER := $(BUILD_DIR)/rosetta3-x86_64
@@ -41,7 +43,7 @@ endif
 
 all: $(BIN) $(HOOK_DYLIB) $(WATCHER) $(R2_HELPER)
 
-$(BUILD_DIR)/rosetta3-x86_64: | $(BUILD_DIR)
+$(BUILD_DIR)/rosetta3-x86_64: FORCE | $(BUILD_DIR)
 	$(MAKE) ARCH=x86_64 BUILD_DIR=build/intel build/intel/rosetta3
 	cp build/intel/rosetta3 $@
 

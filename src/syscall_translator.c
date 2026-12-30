@@ -4,18 +4,81 @@ int64_t r3_map_darwin_errno(int e) {
     switch (e) {
         case 0:            return 0;
         case EAGAIN:       return -LINUX_EAGAIN;
-        case EINPROGRESS:  return -LINUX_EINPROGRESS;
-        case EALREADY:     return -LINUX_EALREADY;
-        case ENOSYS:       return -LINUX_ENOSYS;
+#if defined(EDEADLK) && EDEADLK != 35
+        case EDEADLK:      return -35;
+#endif
         case ENAMETOOLONG: return -LINUX_ENAMETOOLONG;
+#if defined(ENOLCK) && ENOLCK != 37
+        case ENOLCK:       return -37;
+#endif
+        case ENOSYS:       return -LINUX_ENOSYS;
         case ENOTEMPTY:    return -LINUX_ENOTEMPTY;
+#if defined(ELOOP) && ELOOP != 40
+        case ELOOP:        return -40;
+#endif
+#if defined(EOPNOTSUPP) && EOPNOTSUPP != 95
+        case EOPNOTSUPP:   return -95;
+#endif
+#if defined(ENOTSOCK) && ENOTSOCK != 88
+        case ENOTSOCK:     return -88;
+#endif
+#if defined(EDESTADDRREQ) && EDESTADDRREQ != 89
+        case EDESTADDRREQ: return -89;
+#endif
+#if defined(EMSGSIZE) && EMSGSIZE != 90
+        case EMSGSIZE:     return -90;
+#endif
+#if defined(EPROTOTYPE) && EPROTOTYPE != 91
+        case EPROTOTYPE:   return -91;
+#endif
+#if defined(ENOPROTOOPT) && ENOPROTOOPT != 92
+        case ENOPROTOOPT:  return -92;
+#endif
+#if defined(EPROTONOSUPPORT) && EPROTONOSUPPORT != 93
+        case EPROTONOSUPPORT: return -93;
+#endif
         case EAFNOSUPPORT: return -LINUX_EAFNOSUPPORT;
         case EADDRINUSE:   return -LINUX_EADDRINUSE;
+#ifdef EADDRNOTAVAIL
+        case EADDRNOTAVAIL: return -99;
+#endif
+#ifdef ENETDOWN
+        case ENETDOWN:     return -100;
+#endif
+#ifdef ENETUNREACH
+        case ENETUNREACH:  return -101;
+#endif
+#ifdef ENETRESET
+        case ENETRESET:    return -102;
+#endif
+#ifdef ECONNABORTED
+        case ECONNABORTED: return -103;
+#endif
         case ECONNRESET:   return -LINUX_ECONNRESET;
+#ifdef ENOBUFS
+        case ENOBUFS:      return -105;
+#endif
         case EISCONN:      return -LINUX_EISCONN;
         case ENOTCONN:     return -LINUX_ENOTCONN;
         case ETIMEDOUT:    return -LINUX_ETIMEDOUT;
         case ECONNREFUSED: return -LINUX_ECONNREFUSED;
+#ifdef EHOSTDOWN
+        case EHOSTDOWN:    return -112;
+#endif
+#ifdef EHOSTUNREACH
+        case EHOSTUNREACH: return -113;
+#endif
+        case EALREADY:     return -LINUX_EALREADY;
+        case EINPROGRESS:  return -LINUX_EINPROGRESS;
+#ifdef ESTALE
+        case ESTALE:       return -116;
+#endif
+#ifdef EDQUOT
+        case EDQUOT:       return -122;
+#endif
+#ifdef ECANCELED
+        case ECANCELED:    return -125;
+#endif
         default:           return -(int64_t)e;
     }
 }

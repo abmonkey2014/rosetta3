@@ -233,10 +233,13 @@ static int exec_step_inner(R3_GuestImage *img,
             unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
             bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
             if (!decode_modrm_ea(img, cpu, &pfx, modrm, &is_reg, &rm_reg, &addr)) return -1;
+            if (!is_reg) pthread_mutex_lock(&g_atomic_rmw_lock);
             uint64_t rm_val = 0;
-            if (!read_rm(img, cpu, is_reg, rm_reg, addr, size, pfx.has_rex, &rm_val)) return -1;
+            bool ok = read_rm(img, cpu, is_reg, rm_reg, addr, size, pfx.has_rex, &rm_val);
             uint64_t reg_val = read_reg(cpu, reg, size, pfx.has_rex);
-            if (!write_rm(img, cpu, is_reg, rm_reg, addr, size, pfx.has_rex, reg_val)) return -1;
+            if (ok) ok = write_rm(img, cpu, is_reg, rm_reg, addr, size, pfx.has_rex, reg_val);
+            if (!is_reg) pthread_mutex_unlock(&g_atomic_rmw_lock);
+            if (!ok) return -1;
             write_reg(cpu, reg, size, rm_val, pfx.has_rex);
             return 0;
         }
