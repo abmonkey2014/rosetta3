@@ -57,4 +57,3 @@ R3_JIT_STATS=1 rosetta3 --trace path/to/binary.elf [args...]
 - **`ffmpeg 6.1.1` & `ffprobe 6.1.1` (`x86_64` dynamic `musl` ELF64)**: `lavfi` synthetic video/audio generation, `mjpeg` + `pcm_s16le` (AVI), `mpeg4` + `aac` (MP4), `libmp3lame` (MP3), `flac`, `png` (`scale` + `hflip` + `volume` filters), and `ffprobe -of json`
 - **`fastfetch` (`x86_64` dynamic `glibc` ELF64)**: runs live via `ld-linux-x86-64.so.2` with real host chip, uptime, and VM memory reporting
 - **`xeyes 1.3.1` (`x86_64` dynamic ELF64)**: runs live via `ld-musl-x86_64.so.1` + XQuartz
-- **Spin-off 32→64 SwiftUI GUI**: `32-bit-to-64-bit`
