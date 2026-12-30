@@ -1576,18 +1576,30 @@ static int64_t sys_execve(R3_GuestImage *image,
     posix_spawn_file_actions_init(&fa);
     R3_X86_64_CPU *cpu = ctx->cpu;
     if (cpu && cpu->vfork_state) {
+        /* Track fds opened/closed by earlier ops in this vfork child so stray/duplicate
+         * close(fd) calls don't cause macOS posix_spawn() to fail with EBADF. */
+        int8_t fd_state[1024];
+        memset(fd_state, 0, sizeof(fd_state)); /* 0=unknown(check host), 1=open, -1=closed */
         for (size_t i = 0; i < cpu->vfork_state->fd_op_count; i++) {
             R3_VforkFdOp *op = &cpu->vfork_state->fd_ops[i];
             if (op->kind == R3_VFORK_FD_CLOSE) {
-                posix_spawn_file_actions_addclose(&fa, op->fd1);
+                int fd = op->fd1;
+                if (fd < 0) continue;
+                bool is_open = (fd < 1024 && fd_state[fd] == 1) ||
+                               ((fd >= 1024 || fd_state[fd] == 0) && fcntl(fd, F_GETFD) != -1);
+                if (is_open) {
+                    posix_spawn_file_actions_addclose(&fa, fd);
+                    if (fd < 1024) fd_state[fd] = -1;
+                }
             } else if (op->kind == R3_VFORK_FD_DUP2) {
                 posix_spawn_file_actions_adddup2(&fa, op->fd1, op->fd2);
+                if (op->fd2 >= 0 && op->fd2 < 1024) fd_state[op->fd2] = 1;
             }
         }
     }
 
     pid_t child_pid = 0;
-    char **use_env = (envp_va != 0 && envc > 0) ? guest_envp : environ;
+    char **use_env = (envp_va != 0) ? guest_envp : environ;
     int sp_err = (strchr(spawn_path, '/') != NULL)
         ? posix_spawn(&child_pid, spawn_path, &fa, NULL, spawn_argv, use_env)
         : posix_spawnp(&child_pid, spawn_path, &fa, NULL, spawn_argv, use_env);
