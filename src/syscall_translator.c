@@ -1750,6 +1750,7 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             ret = sys_openat(image, -100, ctx->args[0], (int)ctx->args[1], (int)ctx->args[2]);
             break;
         case 3: /* close */
+            if (ctx->cpu && ctx->cpu->is_vfork && (int)ctx->args[0] <= 2) { ret = 0; break; }
             r3_dir_close_fd((int)ctx->args[0]);
             eventfd_on_close((int)ctx->args[0]);
             ret = close((int)ctx->args[0]) < 0 ? map_darwin_errno(errno) : 0;
@@ -1868,6 +1869,10 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             break;
         }
         case 33: /* dup2 */ {
+            if (ctx->cpu && ctx->cpu->is_vfork && (int)ctx->args[1] <= 2) {
+                ret = (int64_t)ctx->args[1];
+                break;
+            }
             int nfd = dup2((int)ctx->args[0], (int)ctx->args[1]);
             ret = nfd < 0 ? map_darwin_errno(errno) : (int64_t)nfd;
             break;
@@ -1875,6 +1880,10 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
         case 292: /* dup3 */ {
             int oldfd = (int)ctx->args[0], newfd = (int)ctx->args[1];
             if (oldfd == newfd) { ret = -LINUX_EINVAL; break; }
+            if (ctx->cpu && ctx->cpu->is_vfork && newfd <= 2) {
+                ret = (int64_t)newfd;
+                break;
+            }
             int nfd = dup2(oldfd, newfd);
             if (nfd >= 0 && (ctx->args[2] & LINUX_O_CLOEXEC)) {
                 fcntl(nfd, F_SETFD, FD_CLOEXEC);
