@@ -4,7 +4,7 @@
 >
 > **Rosetta3 Is Not an Emulator.**
 
-A Rosetta2-style userspace ELF translator for **macOS Apple Silicon (`arm64`)**, **macOS Intel (`x86_64`)**, and **Windows (`x64`)** that runs Linux `x86_64`, `i386` (32-bit → 64-bit), and `AArch64` ELF binaries (plus Windows PE32/PE32+ executables) — both static and dynamically linked (`ld-musl-x86_64.so.1` / `ld-linux-x86-64.so.2`) — with native JIT block compilation on both ARM64 and x86_64 hosts, Linux→Darwin/Win32 syscall translation, XQuartz auto-launch, Cocoa/Win32 GUI bridge, and Finder/zsh/Explorer integration.
+A Rosetta2-style userspace ELF translator for **macOS Apple Silicon (`arm64`)**, **macOS Intel (`x86_64`)**, and **Windows (`x64`)** that runs Linux `x86_64`, `i386` (32-bit → 64-bit), and `AArch64` ELF binaries (plus Windows PE32/PE32+ executables). It handles both static and dynamically linked binaries (`ld-musl-x86_64.so.1` / `ld-linux-x86-64.so.2`), with native JIT block compilation on both ARM64 and x86_64 hosts, Linux→Darwin/Win32 syscall translation, XQuartz auto-launch, Cocoa/Win32 GUI bridge, and Finder/zsh/Explorer integration.
 
 ## Features
 - **ELF32 & ELF64 Loader** (`src/elf_loader.c`): `ET_EXEC` and `ET_DYN` (PIE), up-converting `ELF32`/`i386` into a unified 64-bit runtime, plus `PT_INTERP` dynamic linker loading via `ROSETTA3_SYSROOT`.
