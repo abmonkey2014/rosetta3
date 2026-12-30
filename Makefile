@@ -22,7 +22,10 @@ TEST_MATH := $(BUILD_DIR)/math_x86_64.elf
 TEST_GUI := $(BUILD_DIR)/gui_x86_64.elf
 TEST_I386 := $(BUILD_DIR)/hello_i386.elf
 
-C_SRCS := src/elf_loader.c src/pe_loader.c src/win32_thunk.c src/syscall_translator.c src/x86_64_exec.c src/aarch64_exec.c src/jit_arm64.c src/jit_x86_64.c src/elf_to_macho.c
+C_SRCS := src/elf_loader.c src/pe_loader.c src/win32_thunk.c \
+	src/syscall_translator.c src/syscall_fs.c src/syscall_proc.c src/syscall_x86_64.c src/syscall_i386.c src/syscall_aarch64.c \
+	src/x86_64_exec.c src/x86_64_x87.c src/x86_64_0f.c \
+	src/aarch64_exec.c src/jit_arm64.c src/jit_x86_64.c src/elf_to_macho.c
 OBJC_SRCS := src/R3CocoaBridge.m src/R3Translator.m src/main.m
 
 C_OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(C_SRCS))
@@ -104,7 +107,7 @@ install: app $(HOOK_DYLIB) $(WATCHER)
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
-$(BUILD_DIR)/%.o: src/%.c src/%.h | $(BUILD_DIR)
+$(BUILD_DIR)/%.o: src/%.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/jit_arm64.o: src/x86_64_exec.h
@@ -155,7 +158,10 @@ clean:
 WIN_CC := x86_64-w64-mingw32-gcc
 WIN_CFLAGS := -std=c11 -Wall -Wextra -O2 -Isrc
 WIN_DIR := $(BUILD_DIR)/win64
-WIN_C_SRCS := src/elf_loader.c src/pe_loader.c src/win32_thunk.c src/syscall_translator.c src/x86_64_exec.c src/aarch64_exec.c src/jit_arm64.c src/jit_x86_64.c src/win_gui_bridge.c src/win_host_main.c
+WIN_C_SRCS := src/elf_loader.c src/pe_loader.c src/win32_thunk.c \
+	src/syscall_translator.c src/syscall_fs.c src/syscall_proc.c src/syscall_x86_64.c src/syscall_i386.c src/syscall_aarch64.c \
+	src/x86_64_exec.c src/x86_64_x87.c src/x86_64_0f.c \
+	src/aarch64_exec.c src/jit_arm64.c src/jit_x86_64.c src/win_gui_bridge.c src/win_host_main.c
 WIN_C_OBJS := $(patsubst src/%.c,$(WIN_DIR)/%.o,$(WIN_C_SRCS))
 
 $(WIN_DIR):
