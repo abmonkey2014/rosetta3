@@ -1,5 +1,6 @@
 #include "elf_loader.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -471,9 +472,36 @@ static int setup_initial_stack(R3_GuestImage *image,
     return 0;
 }
 
+static bool find_sysroot_in_dir(const char *dir, const char *interp_rel,
+                                char *out_sysroot, size_t out_sz, int depth) {
+    if (depth > 5) return false;
+    char probe[1024];
+    snprintf(probe, sizeof(probe), "%s%s", dir, interp_rel);
+    if (access(probe, R_OK) == 0) {
+        snprintf(out_sysroot, out_sz, "%s", dir);
+        return true;
+    }
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        if (strcmp(ent->d_name, "Library") == 0 || strcmp(ent->d_name, "Applications") == 0) continue;
+        if (ent->d_type != DT_DIR && ent->d_type != DT_UNKNOWN) continue;
+        char sub[1024];
+        snprintf(sub, sizeof(sub), "%s/%s", dir, ent->d_name);
+        if (find_sysroot_in_dir(sub, interp_rel, out_sysroot, out_sz, depth + 1)) {
+            closedir(d);
+            return true;
+        }
+    }
+    closedir(d);
+    return false;
+}
+
 static void select_sysroot_for_interp(R3_GuestImage *image) {
     const char *home = getenv("HOME");
-    const char *candidates[6];
+    const char *candidates[4];
     int n = 0;
 
     if (image->is_32bit) {
@@ -486,38 +514,16 @@ static void select_sysroot_for_interp(R3_GuestImage *image) {
     const char *sr = getenv("ROSETTA3_SYSROOT");
     if (sr && sr[0]) candidates[n++] = sr;
 
-    char p1[512] = {0}, p2[512] = {0}, p3[512] = {0};
-    if (home && home[0]) {
-        if (image->is_32bit) {
-            snprintf(p1, sizeof(p1), "%s/project/rosetta3/tests/sysroot32", home);
-            snprintf(p2, sizeof(p2), "%s/project/rosetta3/tests/sysroot_glibc32", home);
-            candidates[n++] = p1;
-            candidates[n++] = p2;
-        } else if (image->header.e_machine == EM_AARCH64) {
-            bool wants_glibc = (strstr(image->interp_path, "ld-linux") != NULL);
-            snprintf(p1, sizeof(p1), "%s/project/rosetta3/tests/%s",
-                     home, wants_glibc ? "sysroot_glibc_arm64" : "sysroot_arm64");
-            snprintf(p2, sizeof(p2), "%s/project/rosetta3/tests/%s",
-                     home, wants_glibc ? "sysroot_arm64" : "sysroot_glibc_arm64");
-            candidates[n++] = p1;
-            candidates[n++] = p2;
-        } else {
-            bool wants_glibc = (strstr(image->interp_path, "ld-linux") != NULL);
-            snprintf(p1, sizeof(p1), "%s/project/rosetta3/tests/%s",
-                     home, wants_glibc ? "sysroot_glibc" : "sysroot");
-            snprintf(p2, sizeof(p2), "%s/project/rosetta3/tests/%s",
-                     home, wants_glibc ? "sysroot" : "sysroot_glibc");
-            candidates[n++] = p1;
-            candidates[n++] = p2;
-        }
-    }
-    (void)p3;
-
     for (int i = 0; i < n; i++) {
         char probe[1024];
         snprintf(probe, sizeof(probe), "%s%s", candidates[i], image->interp_path);
         if (access(probe, R_OK) == 0) {
             snprintf(image->sysroot, sizeof(image->sysroot), "%s", candidates[i]);
+            return;
+        }
+    }
+    if (home && home[0]) {
+        if (find_sysroot_in_dir(home, image->interp_path, image->sysroot, sizeof(image->sysroot), 0)) {
             return;
         }
     }
@@ -853,17 +859,16 @@ int r3_elf_load(const char *path,
         load_dynamic_interpreter(out_image);
     }
 
-    /* Setup Default Sysroot even for static binaries if present (for /etc, /usr/share) */
+    /* Setup Default Sysroot if present in env or home directory */
     if (out_image->sysroot[0] == '\0') {
         const char *env_sr = out_image->is_32bit ? getenv("ROSETTA3_SYSROOT32") : getenv("ROSETTA3_SYSROOT");
         if (env_sr && env_sr[0]) {
             snprintf(out_image->sysroot, sizeof(out_image->sysroot), "%s", env_sr);
         } else {
             const char *home = getenv("HOME");
-            if (home) {
-                snprintf(out_image->sysroot, sizeof(out_image->sysroot),
-                         "%s/project/rosetta3/tests/%s",
-                         home, out_image->is_32bit ? "sysroot32" : "sysroot");
+            if (home && home[0]) {
+                const char *probe_rel = out_image->is_32bit ? "/lib/ld-musl-i386.so.1" : "/lib/ld-musl-x86_64.so.1";
+                find_sysroot_in_dir(home, probe_rel, out_image->sysroot, sizeof(out_image->sysroot), 0);
             }
         }
     }

@@ -10,8 +10,10 @@
 static BOOL shouldSkipPath(NSString *path) {
     NSString *base = path.lastPathComponent;
     if (base.length == 0 || [base hasPrefix:@"."]) return YES;
-    /* Never rename shared libraries, sysroot files, or relocatable object files */
-    if ([path containsString:@"/sysroot"] || [path containsString:@"/build/"]) return YES;
+    /* Never rename shared libraries, sysroot files, system/app dirs, or relocatable object files */
+    if ([path containsString:@"/sysroot"] || [path containsString:@"/build/"] ||
+        [path containsString:@"/Library/"] || [path containsString:@"/Applications/"] ||
+        [path containsString:@"/.git/"] || [path containsString:@"/node_modules/"]) return YES;
     if ([base containsString:@".so."] || [base.pathExtension.lowercaseString isEqualToString:@"so"]) return YES;
     if ([base.pathExtension.lowercaseString isEqualToString:@"o"]) return YES;
     if ([base.pathExtension.lowercaseString isEqualToString:@"a"]) return YES;
@@ -52,11 +54,7 @@ int main(int argc, const char *argv[]) {
                 [watchDirs addObject:@(argv[i])];
             }
         } else {
-            NSArray<NSString *> *defaults = @[
-                [home stringByAppendingPathComponent:@"project"],
-                [home stringByAppendingPathComponent:@"Downloads"],
-                [home stringByAppendingPathComponent:@"Desktop"],
-            ];
+            NSArray<NSString *> *defaults = @[ home ];
             NSFileManager *fm = [NSFileManager defaultManager];
             for (NSString *dir in defaults) {
                 if ([fm fileExistsAtPath:dir]) {

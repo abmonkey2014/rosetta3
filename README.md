@@ -16,7 +16,7 @@ A Rosetta2-style userspace ELF translator for **macOS Apple Silicon (`arm64`)** 
   - Automatic background **XQuartz** launch (`open -g -a /Applications/Utilities/XQuartz.app`) for X11 apps.
 - **macOS Integration**:
   - `Rosetta3.app`: default Finder handler for `.elf` files (auto-detects **GUI** vs. **CLI**; GUI launches directly, CLI opens an auto-closing Terminal window).
-  - `rosetta3-watcher` LaunchAgent (`src/elf_watcher.m`): real-time `FSEvents` watcher that auto-renames extensionless ELF binaries in `~/project`, `~/Downloads`, and `~/Desktop` to `.elf` and attaches the executable icon.
+  - `rosetta3-watcher` LaunchAgent (`src/elf_watcher.m`): real-time `FSEvents` watcher that auto-renames extensionless ELF binaries in `~` (your Home folder) to `.elf` and attaches the executable icon.
   - `librosetta3_hook.dylib` (`src/exec_hook.c`): `DYLD_INSERT_LIBRARIES` `execve()`/`posix_spawn()` ELF interposer.
   - `scripts/rosetta3-hook.zsh`: zsh suffix alias + fallback handler for `.elf` files.
 - **Linux compile guard**: compiling on Linux intentionally fails with `#error`.
@@ -40,4 +40,4 @@ R3_JIT_STATS=1 rosetta3 --trace path/to/binary.elf [args...]
 ## Verified Linux Binaries
 - **BusyBox 1.35.0 (`x86_64-linux-musl`)**: `uname -a`, `arch`, `echo`, `pwd`, `ls`, `ls -la`, `id`, `date`, `stat`
 - **`xeyes 1.3.1` (`x86_64` dynamic ELF64)**: runs live via `ld-musl-x86_64.so.1` + XQuartz
-- **Spin-off 32→64 SwiftUI GUI**: `~/project/32-bit-to-64-bit`
+- **Spin-off 32→64 SwiftUI GUI**: `32-bit-to-64-bit`

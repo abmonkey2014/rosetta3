@@ -1,6 +1,7 @@
 #include "elf_to_macho.h"
 #include "elf_loader.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <libgen.h>
 #include <limits.h>
@@ -10,7 +11,33 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static int find_project_root(char *out, size_t out_sz) {
+static bool find_rosetta_in_dir(const char *dir, char *out, size_t out_sz, int depth) {
+    if (depth > 4) return false;
+    char probe[PATH_MAX];
+    snprintf(probe, sizeof(probe), "%s/src/elf_loader.c", dir);
+    if (access(probe, R_OK) == 0) {
+        snprintf(out, out_sz, "%s", dir);
+        return true;
+    }
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        if (strcmp(ent->d_name, "Library") == 0 || strcmp(ent->d_name, "Applications") == 0) continue;
+        if (ent->d_type != DT_DIR && ent->d_type != DT_UNKNOWN) continue;
+        char sub[PATH_MAX];
+        snprintf(sub, sizeof(sub), "%s/%s", dir, ent->d_name);
+        if (find_rosetta_in_dir(sub, out, out_sz, depth + 1)) {
+            closedir(d);
+            return true;
+        }
+    }
+    closedir(d);
+    return false;
+}
+
+static int find_rosetta_root(char *out, size_t out_sz) {
     const char *env = getenv("ROSETTA3_HOME");
     if (env && env[0] != '\0') {
         char probe[PATH_MAX];
@@ -20,18 +47,11 @@ static int find_project_root(char *out, size_t out_sz) {
             return 0;
         }
     }
-    const char *home = getenv("HOME");
-    if (home && home[0] != '\0') {
-        char cand[PATH_MAX];
-        snprintf(cand, sizeof(cand), "%s/project/rosetta3", home);
-        char probe[PATH_MAX];
-        snprintf(probe, sizeof(probe), "%s/src/elf_loader.c", cand);
-        if (access(probe, R_OK) == 0) {
-            snprintf(out, out_sz, "%s", cand);
-            return 0;
-        }
-    }
     if (access("src/elf_loader.c", R_OK) == 0 && getcwd(out, out_sz) != NULL) {
+        return 0;
+    }
+    const char *home = getenv("HOME");
+    if (home && home[0] != '\0' && find_rosetta_in_dir(home, out, out_sz, 0)) {
         return 0;
     }
     return -1;
@@ -60,10 +80,10 @@ int r3_convert_elf_to_macho(const char *elf_path,
         return -EINVAL;
     }
 
-    char project_root[PATH_MAX] = {0};
-    if (find_project_root(project_root, sizeof(project_root)) != 0) {
+    char rosetta_root[PATH_MAX] = {0};
+    if (find_rosetta_root(rosetta_root, sizeof(rosetta_root)) != 0) {
         snprintf(err_buf, err_buf_size,
-                 "Cannot locate Rosetta3 source tree (set ROSETTA3_HOME to ~/project/rosetta3)");
+                 "Cannot locate Rosetta3 source tree in $HOME (or set ROSETTA3_HOME)");
         return -ENOENT;
     }
 
@@ -257,15 +277,15 @@ int r3_convert_elf_to_macho(const char *elf_path,
              "-framework Foundation -framework AppKit -framework UniformTypeIdentifiers -framework CoreServices "
              "-o \"%s\" && "
              "codesign --force --entitlements \"%s/entitlements.plist\" --sign - \"%s\"",
-             project_root,
-             project_root, project_root, project_root,
-             project_root,
-             project_root, project_root, project_root,
-             project_root, project_root,
+             rosetta_root,
+             rosetta_root, rosetta_root, rosetta_root,
+             rosetta_root,
+             rosetta_root, rosetta_root, rosetta_root,
+             rosetta_root, rosetta_root,
              stub_m,
              payload_bin,
              final_bin,
-             project_root, final_bin);
+             rosetta_root, final_bin);
 
     int rc = run_shell_cmd(cmd, err_buf, err_buf_size);
 
@@ -298,7 +318,7 @@ int r3_convert_elf_to_macho(const char *elf_path,
         char sign_app[PATH_MAX * 2];
         snprintf(sign_app, sizeof(sign_app),
                  "codesign --force --deep --entitlements \"%s/entitlements.plist\" --sign - \"%s\"",
-                 project_root, out_buf);
+                 rosetta_root, out_buf);
         (void)system(sign_app);
     }
 
