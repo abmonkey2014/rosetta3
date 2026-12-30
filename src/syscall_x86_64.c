@@ -1,4 +1,7 @@
 #include "syscall_internal.h"
+#ifndef _WIN32
+#include <sys/ioctl.h>
+#endif
 
 const char *r3_syscall_name_x86_64(uint64_t nr) {
     switch (nr) {
@@ -167,9 +170,42 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
         case 334: /* rseq: returning -ENOSYS cleanly lets glibc 2.35+ fall back gracefully */
             ret = -LINUX_ENOSYS;
             break;
-        case 16: /* ioctl */
+        case 16: /* ioctl */ {
+            int fd = (int)ctx->args[0];
+            uint64_t req = ctx->args[1];
+            uint64_t argp = ctx->args[2];
+#ifndef _WIN32
+            if (req == 0x5413 /* Linux TIOCGWINSZ */) {
+                struct winsize ws;
+                if (ioctl(fd, TIOCGWINSZ, &ws) == 0) {
+                    ret = r3_mem_write(image, argp, &ws, sizeof(ws)) ? 0 : -EFAULT;
+                } else {
+                    ret = -ENOTTY;
+                }
+            } else if (req == 0x5401 /* Linux TCGETS */) {
+                if (isatty(fd)) {
+                    uint8_t tios[60];
+                    memset(tios, 0, sizeof(tios));
+                    ret = r3_mem_write(image, argp, tios, sizeof(tios)) ? 0 : -EFAULT;
+                } else {
+                    ret = -ENOTTY;
+                }
+            } else if (req == 0x5421 /* Linux FIONBIO */) {
+                int nb = 0;
+                if (!r3_mem_read(image, argp, &nb, sizeof(nb))) { ret = -EFAULT; break; }
+                int fl = fcntl(fd, F_GETFL);
+                if (fl < 0) { ret = r3_map_darwin_errno(errno); break; }
+                ret = fcntl(fd, F_SETFL, nb ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK)) < 0
+                    ? r3_map_darwin_errno(errno) : 0;
+            } else {
+                ret = -ENOTTY;
+            }
+#else
+            (void)fd; (void)req; (void)argp;
             ret = -ENOTTY;
+#endif
             break;
+        }
         case 12: /* brk */
             ret = r3_sys_brk(image, ctx->args[0]);
             break;

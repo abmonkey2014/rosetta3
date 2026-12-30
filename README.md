@@ -46,11 +46,14 @@ R3_JIT_STATS=1 rosetta3 --trace path/to/binary.elf [args...]
 
 ## Verified Linux Binaries
 - **BusyBox 1.35.0 (`x86_64-linux-musl` & `i386` / `aarch64` / `glibc`)**: all **402 applets** verified (`uname -a`, `arch`, `echo`, `pwd`, `ls`, `id`, `date`, `stat`, `free`, `nproc`, `sh`, `awk`, `sed`, `tar`, `find`, etc.)
-- **Alpine Linux 3.20 `x86_64` musl suite (118 `--version` sweeps + 24 functional workloads)**:
-  - **Languages & Shells**: `lua5.4`, `dash`, `bash`, `bc`, `gawk`
+- **Alpine Linux 3.20 `x86_64` musl suite (118 `--version` sweeps + 40+ functional workloads)**:
+  - **Languages & Shells**: `python3` (3.12.13), `lua5.4`, `dash`, `bash`, `bc`, `gawk`
+  - **Dev Tools, VCS & Search**: `git` (`2.45.4`: `init`, `add`, `commit`, `log`), `ripgrep` (`rg 14.1.0`), `fd` (`10.0.0`), `tree` (`2.1.1`), `make` (`4.4.1`), `diff`, `patch`
+  - **Networking & Crypto**: `curl` (`8.14.1`), `openssl` (`3.3.7`: `dgst -sha256`, `rand`), `socat`, `rsync` (`3.4.3`)
+  - **Editors & Multiplexers**: `vim` (`9.1`), `nano` (`8.0`), `tmux` (`3.4`), `xxd`
   - **Databases & Data**: `sqlite3` (in-memory & on-disk DBs), `jq`
-  - **GNU Coreutils / Text / Search**: `find` (`findutils 4.9.0`), `grep`, `sed`, `sort`, `uniq`, `wc`, `cut`, `tr`, `sha256sum`, `md5sum`, `base64`, `diff`, `patch`, `file`
-  - **Build & Compression**: `make` (`GNU Make 4.4.1`), `tar` (`GNU tar 1.35`), `gzip`, `bzip2`, `xz`
+  - **GNU Coreutils / Text**: `find` (`findutils 4.9.0`), `grep`, `sed`, `sort`, `uniq`, `wc`, `cut`, `tr`, `sha256sum`, `md5sum`, `base64`, `file`
+  - **Archives & Compression**: `7zz` (`23.01`), `zstd` (`1.5.6`), `lz4`, `tar` (`1.35`), `gzip`, `bzip2`, `xz`
 - **`ffmpeg 6.1.1` & `ffprobe 6.1.1` (`x86_64` dynamic `musl` ELF64)**: `lavfi` synthetic video/audio generation, `mjpeg` + `pcm_s16le` (AVI), `mpeg4` + `aac` (MP4), `libmp3lame` (MP3), `flac`, `png` (`scale` + `hflip` + `volume` filters), and `ffprobe -of json`
 - **`fastfetch` (`x86_64` dynamic `glibc` ELF64)**: runs live via `ld-linux-x86-64.so.2` with real host chip, uptime, and VM memory reporting
 - **`xeyes 1.3.1` (`x86_64` dynamic ELF64)**: runs live via `ld-musl-x86_64.so.1` + XQuartz
