@@ -3,12 +3,15 @@ ifeq ($(UNAME_S),Linux)
 $(error are you fucking stupid you are on linux just exec a elf)
 endif
 
-CC := clang
-CFLAGS := -std=c11 -Wall -Wextra -O2 -Isrc
-OBJCFLAGS := -fobjc-arc -Wall -Wextra -O2 -Isrc
-LDFLAGS := -framework Foundation -framework AppKit -framework UniformTypeIdentifiers -framework CoreServices -framework IOKit -framework CoreFoundation
+ARCH ?= $(shell uname -m)
+ARCH_FLAG := -arch $(ARCH)
 
-BUILD_DIR := build
+CC := clang
+CFLAGS := -std=c11 -Wall -Wextra -O2 -Isrc $(ARCH_FLAG)
+OBJCFLAGS := -fobjc-arc -Wall -Wextra -O2 -Isrc $(ARCH_FLAG)
+LDFLAGS := $(ARCH_FLAG) -framework Foundation -framework AppKit -framework UniformTypeIdentifiers -framework CoreServices -framework IOKit -framework CoreFoundation
+
+BUILD_DIR ?= build
 BIN := $(BUILD_DIR)/rosetta3
 WATCHER := $(BUILD_DIR)/rosetta3-watcher
 HOOK_DYLIB := $(BUILD_DIR)/librosetta3_hook.dylib
@@ -19,13 +22,13 @@ TEST_MATH := $(BUILD_DIR)/math_x86_64.elf
 TEST_GUI := $(BUILD_DIR)/gui_x86_64.elf
 TEST_I386 := $(BUILD_DIR)/hello_i386.elf
 
-C_SRCS := src/elf_loader.c src/pe_loader.c src/win32_thunk.c src/syscall_translator.c src/x86_64_exec.c src/aarch64_exec.c src/jit_arm64.c src/elf_to_macho.c
+C_SRCS := src/elf_loader.c src/pe_loader.c src/win32_thunk.c src/syscall_translator.c src/x86_64_exec.c src/aarch64_exec.c src/jit_arm64.c src/jit_x86_64.c src/elf_to_macho.c
 OBJC_SRCS := src/R3CocoaBridge.m src/R3Translator.m src/main.m
 
 C_OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(C_SRCS))
 OBJC_OBJS := $(patsubst src/%.m,$(BUILD_DIR)/%.o,$(OBJC_SRCS))
 
-.PHONY: all app hook watcher install test test-hook pkg-tool win64 msi pkg dist clean
+.PHONY: all app hook watcher install test test-hook pkg-tool mac-intel pkg-intel win64 msi pkg dist clean
 
 all: $(BIN) $(HOOK_DYLIB) $(WATCHER)
 
@@ -38,7 +41,7 @@ $(WATCHER): $(C_OBJS) $(BUILD_DIR)/R3CocoaBridge.o $(BUILD_DIR)/R3Translator.o s
 hook: $(HOOK_DYLIB)
 
 $(HOOK_DYLIB): src/exec_hook.c | $(BUILD_DIR)
-	$(CC) -dynamiclib -Wall -Wextra -O2 -o $@ $<
+	$(CC) $(ARCH_FLAG) -dynamiclib -Wall -Wextra -O2 -o $@ $<
 
 $(HOOK_TEST): tests/test_exec_intercept.c | $(BUILD_DIR)
 	$(CC) -Wall -Wextra -O2 -o $@ $<
@@ -105,6 +108,8 @@ $(BUILD_DIR)/%.o: src/%.c src/%.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/jit_arm64.o: src/x86_64_exec.h
+$(BUILD_DIR)/jit_x86_64.o: src/jit_x86_64.c src/jit_arm64.h src/x86_64_exec.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
 $(BUILD_DIR)/syscall_translator.o: src/x86_64_exec.h
 
 $(BUILD_DIR)/%.o: src/%.m | $(BUILD_DIR)
@@ -150,7 +155,7 @@ clean:
 WIN_CC := x86_64-w64-mingw32-gcc
 WIN_CFLAGS := -std=c11 -Wall -Wextra -O2 -Isrc
 WIN_DIR := $(BUILD_DIR)/win64
-WIN_C_SRCS := src/elf_loader.c src/pe_loader.c src/win32_thunk.c src/syscall_translator.c src/x86_64_exec.c src/aarch64_exec.c src/jit_arm64.c src/win_gui_bridge.c src/win_host_main.c
+WIN_C_SRCS := src/elf_loader.c src/pe_loader.c src/win32_thunk.c src/syscall_translator.c src/x86_64_exec.c src/aarch64_exec.c src/jit_arm64.c src/jit_x86_64.c src/win_gui_bridge.c src/win_host_main.c
 WIN_C_OBJS := $(patsubst src/%.c,$(WIN_DIR)/%.o,$(WIN_C_SRCS))
 
 $(WIN_DIR):
@@ -180,7 +185,16 @@ msi: win64 $(PKG_TOOL)
 	@ls -lh $(BUILD_DIR)/Rosetta3-$(VERSION)-x64.msi
 
 pkg: app $(HOOK_DYLIB) $(WATCHER) $(PKG_TOOL)
-	$(PKG_TOOL) --pkg --version $(VERSION)
-	@ls -lh $(BUILD_DIR)/Rosetta3-$(VERSION)-arm64.pkg
+	$(PKG_TOOL) --pkg --arch $(ARCH) --build-dir $(BUILD_DIR) --version $(VERSION)
+	@ls -lh $(BUILD_DIR)/Rosetta3-$(VERSION)-$(ARCH).pkg
 
-dist: pkg msi
+mac-intel:
+	$(MAKE) ARCH=x86_64 BUILD_DIR=build/intel all app
+
+pkg-intel: $(PKG_TOOL)
+	$(MAKE) ARCH=x86_64 BUILD_DIR=build/intel all app
+	$(PKG_TOOL) --pkg --arch x86_64 --build-dir build/intel --version $(VERSION)
+	@cp build/intel/Rosetta3-$(VERSION)-x86_64.pkg build/Rosetta3-$(VERSION)-x86_64.pkg
+	@ls -lh build/Rosetta3-$(VERSION)-x86_64.pkg
+
+dist: pkg pkg-intel msi

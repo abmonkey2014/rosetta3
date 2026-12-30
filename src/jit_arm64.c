@@ -1,5 +1,7 @@
 #include "jit_arm64.h"
 
+#if !defined(__x86_64__) && !defined(_M_X64)
+
 #ifndef _WIN32
 #include <libkern/OSCacheControl.h>
 #include <sys/mman.h>
@@ -926,3 +928,5 @@ void r3_jit_print_stats(const R3_JitContext *jit) {
             jit->code_used,
             jit->code_cap);
 }
+
+#endif /* !__x86_64__ && !_M_X64 */

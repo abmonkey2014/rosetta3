@@ -457,10 +457,13 @@ static int exec_x87(R3_GuestImage *img,
             if (modrm == 0xE8) { fpu_push(cpu, 1.0); return 0; } /* FLD1 */
             if (modrm == 0xEE) { fpu_push(cpu, 0.0); return 0; } /* FLDZ */
             if (modrm == 0xEB) { fpu_push(cpu, 3.14159265358979323846); return 0; } /* FLDPI */
+            if (modrm == 0xF5) { *fpu_reg(cpu, 0) = remainder(*fpu_reg(cpu, 0), *fpu_reg(cpu, 1)); cpu->fpu_sw &= ~0x0400U; return 0; } /* FPREM1 */
+            if (modrm == 0xF8) { *fpu_reg(cpu, 0) = fmod(*fpu_reg(cpu, 0), *fpu_reg(cpu, 1)); cpu->fpu_sw &= ~0x0400U; return 0; } /* FPREM */
             if (modrm == 0xFA) { *fpu_reg(cpu, 0) = sqrt(*fpu_reg(cpu, 0)); return 0; } /* FSQRT */
+            if (modrm == 0xFC) { *fpu_reg(cpu, 0) = rint(*fpu_reg(cpu, 0)); return 0; } /* FRNDINT */
+            if (modrm == 0xFD) { *fpu_reg(cpu, 0) = ldexp(*fpu_reg(cpu, 0), (int)*fpu_reg(cpu, 1)); return 0; } /* FSCALE */
             if (modrm == 0xFE) { *fpu_reg(cpu, 0) = sin(*fpu_reg(cpu, 0)); return 0; }  /* FSIN */
             if (modrm == 0xFF) { *fpu_reg(cpu, 0) = cos(*fpu_reg(cpu, 0)); return 0; }  /* FCOS */
-            if (modrm == 0xFC) { *fpu_reg(cpu, 0) = rint(*fpu_reg(cpu, 0)); return 0; } /* FRNDINT */
         }
         if (op == 0xDA || op == 0xDB) {
             /* FCMOVcc or FUCOMI / FCOMI */
@@ -563,6 +566,46 @@ static int exec_x87(R3_GuestImage *img,
         if (reg == 0) { int32_t iv = 0; if (!r3_mem_read(img, addr, &iv, 4)) return -1; fpu_push(cpu, (double)iv); return 0; } /* FILD m32 */
         if (reg == 2) { int32_t iv = (int32_t)llround(*fpu_reg(cpu, 0)); return r3_mem_write(img, addr, &iv, 4) ? 0 : -1; }
         if (reg == 3 || reg == 1) { int32_t iv = (reg == 1) ? (int32_t)fpu_pop(cpu) : (int32_t)llround(fpu_pop(cpu)); return r3_mem_write(img, addr, &iv, 4) ? 0 : -1; }
+        if (reg == 5) { /* FLD m80fp */
+            uint8_t b10[10];
+            if (!r3_mem_read(img, addr, b10, 10)) return -1;
+            uint64_t mant = 0; uint16_t se = 0;
+            memcpy(&mant, b10, 8); memcpy(&se, b10 + 8, 2);
+            int sign = (se & 0x8000U) ? -1 : 1;
+            int exp = (int)(se & 0x7FFFU);
+            double d = 0.0;
+            if (exp == 0x7FFF) d = (mant & 0x7FFFFFFFFFFFFFFFULL) ? NAN : (sign * INFINITY);
+            else if (exp != 0 || mant != 0) d = sign * ldexp((double)mant / (double)(1ULL << 63), exp - 16383);
+            else d = sign < 0 ? -0.0 : 0.0;
+            fpu_push(cpu, d);
+            return 0;
+        }
+        if (reg == 7) { /* FSTP m80fp */
+            double d = fpu_pop(cpu);
+            uint8_t b10[10];
+            memset(b10, 0, sizeof(b10));
+            uint64_t bits = 0;
+            memcpy(&bits, &d, 8);
+            uint16_t sign = (uint16_t)((bits >> 63) ? 0x8000U : 0);
+            int exp11 = (int)((bits >> 52) & 0x7FFU);
+            uint64_t frac52 = bits & 0xFFFFFFFFFFFFFULL;
+            uint16_t se = sign;
+            uint64_t mant = 0;
+            if (exp11 == 0x7FF) {
+                se |= 0x7FFFU;
+                mant = (1ULL << 63) | (frac52 << 11);
+            } else if (exp11 != 0) {
+                se |= (uint16_t)(exp11 - 1023 + 16383);
+                mant = (1ULL << 63) | (frac52 << 11);
+            } else if (frac52 != 0) {
+                int shift = __builtin_clzll(frac52) - 11;
+                se |= (uint16_t)(1 - 1023 + 16383 - shift);
+                mant = (frac52 << (11 + shift));
+            }
+            memcpy(b10, &mant, 8);
+            memcpy(b10 + 8, &se, 2);
+            return r3_mem_write(img, addr, b10, 10) ? 0 : -1;
+        }
     }
     if (op == 0xDD) {
         if (reg == 0) { double d = 0; if (!r3_mem_read(img, addr, &d, 8)) return -1; fpu_push(cpu, d); return 0; } /* FLD m64 */
@@ -1733,6 +1776,97 @@ static int exec_step_inner(R3_GuestImage *img,
                 return 0;
             }
 
+            if (op2 == 0xC5) { /* PEXTRW r, xmm, imm8 */
+                uint8_t modrm = 0, imm = 0;
+                if (!fetch_u8(img, cpu, &modrm) || !fetch_u8(img, cpu, &imm)) return -1;
+                unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+                unsigned rm = (modrm & 7) | (pfx.rex_b ? 8 : 0);
+                uint16_t w = 0;
+                memcpy(&w, cpu->xmm[rm] + ((imm & 7) * 2), 2);
+                write_reg(cpu, reg, pfx.rex_w ? 8 : 4, w, pfx.has_rex);
+                return 0;
+            }
+
+            if (op2 == 0xC4) { /* PINSRW xmm, r/m16, imm8 */
+                uint8_t modrm = 0;
+                if (!fetch_u8(img, cpu, &modrm)) return -1;
+                unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+                bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+                if (!decode_modrm_ea_imm(img, cpu, &pfx, modrm, 1, &is_reg, &rm_reg, &addr)) return -1;
+                uint8_t imm = 0;
+                if (!fetch_u8(img, cpu, &imm)) return -1;
+                uint64_t val = 0;
+                if (!read_rm(img, cpu, is_reg, rm_reg, addr, is_reg ? 4 : 2, pfx.has_rex, &val)) return -1;
+                uint16_t w = (uint16_t)val;
+                memcpy(cpu->xmm[reg] + ((imm & 7) * 2), &w, 2);
+                return 0;
+            }
+
+            if (op2 == 0xC2) { /* CMPPS / CMPPD / CMPSS / CMPSD xmm, xmm/m, imm8 */
+                uint8_t modrm = 0;
+                if (!fetch_u8(img, cpu, &modrm)) return -1;
+                unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+                bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+                if (!decode_modrm_ea_imm(img, cpu, &pfx, modrm, 1, &is_reg, &rm_reg, &addr)) return -1;
+                uint8_t imm = 0;
+                if (!fetch_u8(img, cpu, &imm)) return -1;
+                uint8_t cc = imm & 7;
+                if (pfx.rep || pfx.repne) {
+                    bool is_dbl = pfx.repne;
+                    double a = 0, b = 0;
+                    if (is_dbl) {
+                        memcpy(&a, cpu->xmm[reg], 8);
+                        if (is_reg) memcpy(&b, cpu->xmm[rm_reg], 8);
+                        else if (!r3_mem_read(img, addr, &b, 8)) return -1;
+                    } else {
+                        float fa = 0, fb = 0;
+                        memcpy(&fa, cpu->xmm[reg], 4);
+                        if (is_reg) memcpy(&fb, cpu->xmm[rm_reg], 4);
+                        else if (!r3_mem_read(img, addr, &fb, 4)) return -1;
+                        a = fa; b = fb;
+                    }
+                    bool u = isnan(a) || isnan(b);
+                    bool cond = (cc == 0) ? (!u && a == b)
+                              : (cc == 1) ? (!u && a < b)
+                              : (cc == 2) ? (!u && a <= b)
+                              : (cc == 3) ? u
+                              : (cc == 4) ? (u || a != b)
+                              : (cc == 5) ? (u || a >= b)
+                              : (cc == 6) ? (u || a > b) : !u;
+                    if (is_dbl) { uint64_t v = cond ? ~0ULL : 0ULL; memcpy(cpu->xmm[reg], &v, 8); }
+                    else        { uint32_t v = cond ? ~0U : 0U;   memcpy(cpu->xmm[reg], &v, 4); }
+                } else if (pfx.op_size_16) {
+                    double a[2], b[2] = {0, 0};
+                    memcpy(a, cpu->xmm[reg], 16);
+                    if (is_reg) memcpy(b, cpu->xmm[rm_reg], 16);
+                    else if (!r3_mem_read(img, addr, b, 16)) return -1;
+                    for (int i = 0; i < 2; i++) {
+                        bool u = isnan(a[i]) || isnan(b[i]);
+                        bool cond = (cc == 0) ? (!u && a[i] == b[i]) : (cc == 1) ? (!u && a[i] < b[i])
+                                  : (cc == 2) ? (!u && a[i] <= b[i]) : (cc == 3) ? u
+                                  : (cc == 4) ? (u || a[i] != b[i]) : (cc == 5) ? (u || a[i] >= b[i])
+                                  : (cc == 6) ? (u || a[i] > b[i]) : !u;
+                        uint64_t v = cond ? ~0ULL : 0ULL;
+                        memcpy(cpu->xmm[reg] + i * 8, &v, 8);
+                    }
+                } else {
+                    float a[4], b[4] = {0, 0, 0, 0};
+                    memcpy(a, cpu->xmm[reg], 16);
+                    if (is_reg) memcpy(b, cpu->xmm[rm_reg], 16);
+                    else if (!r3_mem_read(img, addr, b, 16)) return -1;
+                    for (int i = 0; i < 4; i++) {
+                        bool u = isnan(a[i]) || isnan(b[i]);
+                        bool cond = (cc == 0) ? (!u && a[i] == b[i]) : (cc == 1) ? (!u && a[i] < b[i])
+                                  : (cc == 2) ? (!u && a[i] <= b[i]) : (cc == 3) ? u
+                                  : (cc == 4) ? (u || a[i] != b[i]) : (cc == 5) ? (u || a[i] >= b[i])
+                                  : (cc == 6) ? (u || a[i] > b[i]) : !u;
+                        uint32_t v = cond ? ~0U : 0U;
+                        memcpy(cpu->xmm[reg] + i * 4, &v, 4);
+                    }
+                }
+                return 0;
+            }
+
             if (op2 == 0x6C) { /* PUNPCKLQDQ xmm, xmm/m128 */
                 uint8_t modrm = 0;
                 if (!fetch_u8(img, cpu, &modrm)) return -1;
@@ -1803,7 +1937,21 @@ static int exec_step_inner(R3_GuestImage *img,
                     else if (!r3_mem_read(img, addr, &f, 4)) return -1;
                     v = f;
                 }
-                int64_t iv = (op2 == 0x2C) ? (int64_t)v : (int64_t)llround(v);
+                double rv = (op2 == 0x2C) ? trunc(v) : round(v);
+                int64_t iv;
+                if (sz == 8) {
+                    if (isnan(rv) || rv >= 9223372036854775808.0 || rv < -9223372036854775808.0) {
+                        iv = (int64_t)0x8000000000000000ULL;
+                    } else {
+                        iv = (int64_t)rv;
+                    }
+                } else {
+                    if (isnan(rv) || rv > 2147483647.0 || rv < -2147483648.0) {
+                        iv = (int64_t)(int32_t)0x80000000U;
+                    } else {
+                        iv = (int64_t)(int32_t)rv;
+                    }
+                }
                 write_reg(cpu, reg, sz, (uint64_t)iv, pfx.has_rex);
                 return 0;
             }
@@ -2184,6 +2332,97 @@ static int exec_step_inner(R3_GuestImage *img,
                 return 0;
             }
 
+            if (op2 == 0xC5) { /* PEXTRW r, xmm, imm8 */
+                uint8_t modrm = 0, imm = 0;
+                if (!fetch_u8(img, cpu, &modrm) || !fetch_u8(img, cpu, &imm)) return -1;
+                unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+                unsigned rm = (modrm & 7) | (pfx.rex_b ? 8 : 0);
+                uint16_t w = 0;
+                memcpy(&w, cpu->xmm[rm] + ((imm & 7) * 2), 2);
+                write_reg(cpu, reg, pfx.rex_w ? 8 : 4, w, pfx.has_rex);
+                return 0;
+            }
+
+            if (op2 == 0xC4) { /* PINSRW xmm, r/m16, imm8 */
+                uint8_t modrm = 0;
+                if (!fetch_u8(img, cpu, &modrm)) return -1;
+                unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+                bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+                if (!decode_modrm_ea_imm(img, cpu, &pfx, modrm, 1, &is_reg, &rm_reg, &addr)) return -1;
+                uint8_t imm = 0;
+                if (!fetch_u8(img, cpu, &imm)) return -1;
+                uint64_t val = 0;
+                if (!read_rm(img, cpu, is_reg, rm_reg, addr, is_reg ? 4 : 2, pfx.has_rex, &val)) return -1;
+                uint16_t w = (uint16_t)val;
+                memcpy(cpu->xmm[reg] + ((imm & 7) * 2), &w, 2);
+                return 0;
+            }
+
+            if (op2 == 0xC2) { /* CMPPS / CMPPD / CMPSS / CMPSD xmm, xmm/m, imm8 */
+                uint8_t modrm = 0;
+                if (!fetch_u8(img, cpu, &modrm)) return -1;
+                unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+                bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+                if (!decode_modrm_ea_imm(img, cpu, &pfx, modrm, 1, &is_reg, &rm_reg, &addr)) return -1;
+                uint8_t imm = 0;
+                if (!fetch_u8(img, cpu, &imm)) return -1;
+                uint8_t cc = imm & 7;
+                if (pfx.rep || pfx.repne) {
+                    bool is_dbl = pfx.repne;
+                    double a = 0, b = 0;
+                    if (is_dbl) {
+                        memcpy(&a, cpu->xmm[reg], 8);
+                        if (is_reg) memcpy(&b, cpu->xmm[rm_reg], 8);
+                        else if (!r3_mem_read(img, addr, &b, 8)) return -1;
+                    } else {
+                        float fa = 0, fb = 0;
+                        memcpy(&fa, cpu->xmm[reg], 4);
+                        if (is_reg) memcpy(&fb, cpu->xmm[rm_reg], 4);
+                        else if (!r3_mem_read(img, addr, &fb, 4)) return -1;
+                        a = fa; b = fb;
+                    }
+                    bool u = isnan(a) || isnan(b);
+                    bool cond = (cc == 0) ? (!u && a == b)
+                              : (cc == 1) ? (!u && a < b)
+                              : (cc == 2) ? (!u && a <= b)
+                              : (cc == 3) ? u
+                              : (cc == 4) ? (u || a != b)
+                              : (cc == 5) ? (u || a >= b)
+                              : (cc == 6) ? (u || a > b) : !u;
+                    if (is_dbl) { uint64_t v = cond ? ~0ULL : 0ULL; memcpy(cpu->xmm[reg], &v, 8); }
+                    else        { uint32_t v = cond ? ~0U : 0U;   memcpy(cpu->xmm[reg], &v, 4); }
+                } else if (pfx.op_size_16) {
+                    double a[2], b[2] = {0, 0};
+                    memcpy(a, cpu->xmm[reg], 16);
+                    if (is_reg) memcpy(b, cpu->xmm[rm_reg], 16);
+                    else if (!r3_mem_read(img, addr, b, 16)) return -1;
+                    for (int i = 0; i < 2; i++) {
+                        bool u = isnan(a[i]) || isnan(b[i]);
+                        bool cond = (cc == 0) ? (!u && a[i] == b[i]) : (cc == 1) ? (!u && a[i] < b[i])
+                                  : (cc == 2) ? (!u && a[i] <= b[i]) : (cc == 3) ? u
+                                  : (cc == 4) ? (u || a[i] != b[i]) : (cc == 5) ? (u || a[i] >= b[i])
+                                  : (cc == 6) ? (u || a[i] > b[i]) : !u;
+                        uint64_t v = cond ? ~0ULL : 0ULL;
+                        memcpy(cpu->xmm[reg] + i * 8, &v, 8);
+                    }
+                } else {
+                    float a[4], b[4] = {0, 0, 0, 0};
+                    memcpy(a, cpu->xmm[reg], 16);
+                    if (is_reg) memcpy(b, cpu->xmm[rm_reg], 16);
+                    else if (!r3_mem_read(img, addr, b, 16)) return -1;
+                    for (int i = 0; i < 4; i++) {
+                        bool u = isnan(a[i]) || isnan(b[i]);
+                        bool cond = (cc == 0) ? (!u && a[i] == b[i]) : (cc == 1) ? (!u && a[i] < b[i])
+                                  : (cc == 2) ? (!u && a[i] <= b[i]) : (cc == 3) ? u
+                                  : (cc == 4) ? (u || a[i] != b[i]) : (cc == 5) ? (u || a[i] >= b[i])
+                                  : (cc == 6) ? (u || a[i] > b[i]) : !u;
+                        uint32_t v = cond ? ~0U : 0U;
+                        memcpy(cpu->xmm[reg] + i * 4, &v, 4);
+                    }
+                }
+                return 0;
+            }
+
             if (op2 == 0xD7) { /* PMOVMSKB r, xmm */
                 uint8_t modrm = 0;
                 if (!fetch_u8(img, cpu, &modrm)) return -1;
@@ -2336,15 +2575,24 @@ static int exec_step_inner(R3_GuestImage *img,
                 else if (!fetch_u8(img, cpu, &imm)) return -1;
                 unsigned bits = op_size * 8;
                 unsigned cnt = imm & (bits == 64 ? 63 : 31);
-                if (cnt > 0 && cnt < bits) {
+                if (op_size == 2 && cnt > 16) cnt %= 16;
+                if (cnt > 0 && cnt <= bits) {
                     uint64_t dst = 0, src = read_reg(cpu, reg, op_size, pfx.has_rex);
                     if (!read_rm(img, cpu, is_reg, rm_reg, addr, op_size, pfx.has_rex, &dst)) return -1;
                     uint64_t m = mask_for_size(op_size);
                     dst &= m; src &= m;
-                    uint64_t res = (op2 == 0xA4 || op2 == 0xA5)
-                        ? (((dst << cnt) | (src >> (bits - cnt))) & m)
-                        : (((dst >> cnt) | (src << (bits - cnt))) & m);
+                    bool is_left = (op2 == 0xA4 || op2 == 0xA5);
+                    uint64_t cf_bit = is_left
+                        ? ((dst >> (bits - cnt)) & 1ULL)
+                        : ((dst >> (cnt - 1)) & 1ULL);
+                    uint64_t res = (cnt == bits)
+                        ? src
+                        : (is_left
+                            ? (((dst << cnt) | (src >> (bits - cnt))) & m)
+                            : (((dst >> cnt) | (src << (bits - cnt))) & m));
                     update_flags_logic(cpu, res, op_size);
+                    if (cf_bit) cpu->rflags |= R3_CF;
+                    else cpu->rflags &= ~R3_CF;
                     if (!write_rm(img, cpu, is_reg, rm_reg, addr, op_size, pfx.has_rex, res)) return -1;
                 }
                 return 0;
@@ -2371,8 +2619,9 @@ static int exec_step_inner(R3_GuestImage *img,
                 }
                 unsigned bit_mask = (op_size == 8 ? 63 : (op_size == 2 ? 15 : 31));
                 if (!is_reg && op2 != 0xBA) {
-                    int64_t signed_bit = (op_size == 8) ? (int64_t)bit_idx : (int64_t)(int32_t)bit_idx;
-                    addr += (uint64_t)((signed_bit >> (op_size == 8 ? 6 : 5)) * (int64_t)op_size);
+                    int64_t signed_bit = (op_size == 8) ? (int64_t)bit_idx : (op_size == 2 ? (int64_t)(int16_t)bit_idx : (int64_t)(int32_t)bit_idx);
+                    int shift = (op_size == 8) ? 6 : (op_size == 2 ? 4 : 5);
+                    addr += (uint64_t)((signed_bit >> shift) * (int64_t)op_size);
                 }
                 uint64_t bit = bit_idx & bit_mask;
                 uint64_t val = 0;

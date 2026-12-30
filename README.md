@@ -1,12 +1,12 @@
 # Rosetta3 — macOS ELF Binary Translator (C11 + Objective-C)
 
-A Rosetta2-style userspace ELF translator for **macOS Apple Silicon (`arm64`)** that runs Linux `x86_64` and `i386` (32-bit → 64-bit) ELF binaries — both static and dynamically linked (`ld-musl-x86_64.so.1`) — with an ARM64 `MAP_JIT` block compiler, Linux→Darwin syscall bridge, XQuartz auto-launch, custom Cocoa (`AppKit`) GUI bridge, and Finder/zsh integration.
+A Rosetta2-style userspace ELF translator for **macOS Apple Silicon (`arm64`)**, **macOS Intel (`x86_64`)**, and **Windows (`x64`)** that runs Linux `x86_64`, `i386` (32-bit → 64-bit), and `AArch64` ELF binaries (plus Windows PE32/PE32+ executables) — both static and dynamically linked (`ld-musl-x86_64.so.1` / `ld-linux-x86-64.so.2`) — with native JIT block compilation on both ARM64 and x86_64 hosts, Linux→Darwin/Win32 syscall translation, XQuartz auto-launch, Cocoa/Win32 GUI bridge, and Finder/zsh/Explorer integration.
 
 ## Features
 - **ELF32 & ELF64 Loader** (`src/elf_loader.c`): `ET_EXEC` and `ET_DYN` (PIE), up-converting `ELF32`/`i386` into a unified 64-bit runtime, plus `PT_INTERP` dynamic linker loading via `ROSETTA3_SYSROOT`.
-- **Execution Engine + ARM64 `MAP_JIT`** (`src/x86_64_exec.c`, `src/jit_arm64.c`):
+- **Execution Engine + Cross-Platform JIT** (`src/x86_64_exec.c`, `src/jit_arm64.c`, `src/jit_x86_64.c`):
   - Userspace `x86_64` GPR/RFLAGS/16×XMM SSE/SSE2 + x87 interpreter with unlimited instruction count (optional `R3_MAX_INSNS`).
-  - Native Apple Silicon `MAP_JIT` basic-block compiler for flag-safe register/immediate sequences (`R3_JIT_STATS=1` to print stats, `R3_NO_JIT=1` to compare).
+  - Native basic-block JIT compilers for **Apple Silicon ARM64 (`MAP_JIT`)**, **macOS Intel (`x86_64` W^X `mmap`/`mprotect`)**, and **Windows x64 (`VirtualAlloc`/`PAGE_EXECUTE_READ`)** (`R3_JIT_STATS=1` to print stats, `R3_NO_JIT=1` to compare).
   - 32-bit `i386` mode with `int 0x80` → 64-bit syscall translation.
 - **Linux → macOS Syscall Translator** (`src/syscall_translator.c`):
   - Filesystem & process: `read`, `write`, `writev`, `pread64`, `open`/`openat`, `close`, `lseek`, `stat`/`lstat`/`fstat`/`newfstatat`, `getdents64`, `getcwd`, `chdir`, `access`, `readlink`, `fcntl` (`F_GETFL`/`F_SETFL`/`F_GETFD`/`F_SETFD`), `umask`, `brk`, `mmap`, `munmap`, `mprotect`, `arch_prctl`, `rt_sigaction`/`rt_sigprocmask`, `clock_gettime`, `gettimeofday`, `time`, `uname`, `getrandom`, `getpid`/`getppid`/`getuid`/`getgid`/`geteuid`/`getegid`/`getgroups`, `exit`/`exit_group`.
@@ -26,6 +26,11 @@ A Rosetta2-style userspace ELF translator for **macOS Apple Silicon (`arm64`)** 
 make install     # builds, ad-hoc signs with MAP_JIT entitlements, installs CLI/App/Hook/Watcher
 make test        # runs hello_x86_64.elf, math_x86_64.elf, gui_x86_64.elf, hello_i386.elf
 make test-hook   # verifies execve() ELF interception via librosetta3_hook.dylib
+make mac-intel   # builds macOS Intel (x86_64) binary + x86_64 JIT into build/intel/
+make pkg         # builds macOS arm64 .pkg installer (with versioned XQuartz bundles)
+make pkg-intel   # builds macOS x86_64 .pkg installer
+make win64       # cross-compiles Windows x64 binaries (with x86_64 JIT) via mingw-w64
+make msi         # builds Windows x64 .msi installer via wixl
 ```
 
 ## Usage
@@ -38,7 +43,12 @@ R3_JIT_STATS=1 rosetta3 --trace path/to/binary.elf [args...]
 ```
 
 ## Verified Linux Binaries
-- **BusyBox 1.35.0 (`x86_64-linux-musl` & `i386` / `aarch64` / `glibc`)**: `uname -a`, `arch`, `echo`, `pwd`, `ls`, `ls -la`, `id`, `date`, `stat`, `free`, `nproc`, `sh`
+- **BusyBox 1.35.0 (`x86_64-linux-musl` & `i386` / `aarch64` / `glibc`)**: all **402 applets** verified (`uname -a`, `arch`, `echo`, `pwd`, `ls`, `id`, `date`, `stat`, `free`, `nproc`, `sh`, `awk`, `sed`, `tar`, `find`, etc.)
+- **Alpine Linux 3.20 `x86_64` musl suite (118 `--version` sweeps + 24 functional workloads)**:
+  - **Languages & Shells**: `lua5.4`, `dash`, `bash`, `bc`, `gawk`
+  - **Databases & Data**: `sqlite3` (in-memory & on-disk DBs), `jq`
+  - **GNU Coreutils / Text / Search**: `find` (`findutils 4.9.0`), `grep`, `sed`, `sort`, `uniq`, `wc`, `cut`, `tr`, `sha256sum`, `md5sum`, `base64`, `diff`, `patch`, `file`
+  - **Build & Compression**: `make` (`GNU Make 4.4.1`), `tar` (`GNU tar 1.35`), `gzip`, `bzip2`, `xz`
 - **`fastfetch` (`x86_64` dynamic `glibc` ELF64)**: runs live via `ld-linux-x86-64.so.2` with real host chip, uptime, and VM memory reporting
 - **`xeyes 1.3.1` (`x86_64` dynamic ELF64)**: runs live via `ld-musl-x86_64.so.1` + XQuartz
 - **Spin-off 32→64 SwiftUI GUI**: `32-bit-to-64-bit`

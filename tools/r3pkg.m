@@ -40,12 +40,12 @@ static BOOL copy_item(NSString *src, NSString *dst) {
     return YES;
 }
 
-static int build_darwin_pkg(NSString *root, NSString *version) {
-    NSString *buildDir = [root stringByAppendingPathComponent:@"build"];
+static int build_darwin_pkg(NSString *root, NSString *buildSubdir, NSString *arch, NSString *version) {
+    NSString *buildDir = [root stringByAppendingPathComponent:buildSubdir];
     NSString *pkgRoot = [buildDir stringByAppendingPathComponent:@"pkgroot"];
     NSString *compPkg = [buildDir stringByAppendingPathComponent:@"rosetta3-component.pkg"];
     NSString *outPkg = [buildDir stringByAppendingPathComponent:
-        [NSString stringWithFormat:@"Rosetta3-%@-arm64.pkg", version]];
+        [NSString stringWithFormat:@"Rosetta3-%@-%@.pkg", version, arch]];
 
     NSFileManager *fm = [NSFileManager defaultManager];
     [fm removeItemAtPath:pkgRoot error:nil];
@@ -53,12 +53,12 @@ static int build_darwin_pkg(NSString *root, NSString *version) {
     [fm removeItemAtPath:outPkg error:nil];
 
     NSDictionary<NSString *, NSString *> *files = @{
-        @"build/rosetta3": @"usr/local/bin/rosetta3",
-        @"build/rosetta3-watcher": @"usr/local/bin/rosetta3-watcher",
-        @"build/librosetta3_hook.dylib": @"usr/local/lib/librosetta3_hook.dylib",
+        [buildSubdir stringByAppendingPathComponent:@"rosetta3"]: @"usr/local/bin/rosetta3",
+        [buildSubdir stringByAppendingPathComponent:@"rosetta3-watcher"]: @"usr/local/bin/rosetta3-watcher",
+        [buildSubdir stringByAppendingPathComponent:@"librosetta3_hook.dylib"]: @"usr/local/lib/librosetta3_hook.dylib",
         @"entitlements.plist": @"usr/local/share/rosetta3/entitlements.plist",
         @"scripts/rosetta3-hook.zsh": @"usr/local/share/rosetta3/rosetta3-hook.zsh",
-        @"build/Rosetta3.app": @"Applications/Rosetta3.app",
+        [buildSubdir stringByAppendingPathComponent:@"Rosetta3.app"]: @"Applications/Rosetta3.app",
     };
 
     for (NSString *relSrc in files) {
@@ -131,8 +131,20 @@ static int build_darwin_pkg(NSString *root, NSString *version) {
         return 1;
     }
 
+    NSString *distTemplate = [NSString stringWithContentsOfFile:
+        [root stringByAppendingPathComponent:@"packaging/darwin/Distribution.xml"]
+        encoding:NSUTF8StringEncoding error:nil];
+    NSString *distPath = [buildDir stringByAppendingPathComponent:@"Distribution.xml"];
+    if (distTemplate) {
+        NSString *patched = [distTemplate stringByReplacingOccurrencesOfString:@"hostArchitectures=\"arm64\""
+                                                                    withString:[NSString stringWithFormat:@"hostArchitectures=\"%@\"", arch]];
+        [patched writeToFile:distPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    } else {
+        distPath = [root stringByAppendingPathComponent:@"packaging/darwin/Distribution.xml"];
+    }
+
     if (run_tool(@"/usr/bin/productbuild", @[
-            @"--distribution", [root stringByAppendingPathComponent:@"packaging/darwin/Distribution.xml"],
+            @"--distribution", distPath,
             @"--resources", root,
             @"--package-path", buildDir,
             outPkg
@@ -166,6 +178,8 @@ int main(int argc, const char *argv[]) {
         BOOL doPkg = NO;
         BOOL doMsi = NO;
         NSString *version = @"1.01";
+        NSString *arch = @"arm64";
+        NSString *buildSubdir = @"build";
         NSString *root = [[NSFileManager defaultManager] currentDirectoryPath];
 
         for (int i = 1; i < argc; i++) {
@@ -179,10 +193,14 @@ int main(int argc, const char *argv[]) {
                 doMsi = YES;
             } else if ([arg isEqualToString:@"--version"] && i + 1 < argc) {
                 version = [NSString stringWithUTF8String:argv[++i]];
+            } else if ([arg isEqualToString:@"--arch"] && i + 1 < argc) {
+                arch = [NSString stringWithUTF8String:argv[++i]];
+            } else if ([arg isEqualToString:@"--build-dir"] && i + 1 < argc) {
+                buildSubdir = [NSString stringWithUTF8String:argv[++i]];
             } else if ([arg isEqualToString:@"--root"] && i + 1 < argc) {
                 root = [NSString stringWithUTF8String:argv[++i]];
             } else {
-                fprintf(stderr, "Usage: %s [--pkg] [--msi] [--all] [--version X.YY] [--root DIR]\n", argv[0]);
+                fprintf(stderr, "Usage: %s [--pkg] [--msi] [--all] [--arch arm64|x86_64] [--build-dir DIR] [--version X.YY] [--root DIR]\n", argv[0]);
                 return 2;
             }
         }
@@ -192,7 +210,7 @@ int main(int argc, const char *argv[]) {
             doMsi = YES;
         }
 
-        if (doPkg && build_darwin_pkg(root, version) != 0) return 1;
+        if (doPkg && build_darwin_pkg(root, buildSubdir, arch, version) != 0) return 1;
         if (doMsi && build_windows_msi(root, version) != 0) return 1;
     }
     return 0;
