@@ -219,6 +219,84 @@ static R3_JitEntry *jit_compile_block(R3_JitContext *jit, R3_GuestImage *image, 
             break;
         }
 
+        /* SHL/SHR/SAR r, imm8 (0xC1 /4, /5, /7, mod==3) */
+        if (op == 0xC1) {
+            uint8_t modrm = 0;
+            if (!r3_mem_read_u8(image, ip, &modrm)) { ip = cur_ip; break; }
+            int subop = (modrm >> 3) & 7;
+            if ((modrm >> 6) == 3 && (subop == 4 || subop == 5 || subop == 7)) {
+                uint8_t imm8 = 0;
+                if (!r3_mem_read_u8(image, ip + 1, &imm8)) { ip = cur_ip; break; }
+                ip += 2;
+                int dst = (modrm & 7) | (pfx.rex_b ? 8 : 0);
+                emit_load_guest_gpr(jit, 0, dst, is64);
+                emit_rex(jit, is64, false, false, false);
+                emit_u8(jit, 0xC1);
+                emit_u8(jit, (uint8_t)(0xC0 | (subop << 3) | 0));
+                emit_u8(jit, imm8);
+                jit->native_insns_emitted++;
+                emit_store_guest_gpr(jit, dst, 0, is64);
+                emit_save_rflags_from_host(jit);
+                insn_count++;
+                continue;
+            }
+            ip = cur_ip;
+            break;
+        }
+
+        /* LEA r, [base + disp8/disp32] (0x8D, mod==1 or mod==2, no SIB) */
+        if (op == 0x8D) {
+            uint8_t modrm = 0;
+            if (!r3_mem_read_u8(image, ip, &modrm)) { ip = cur_ip; break; }
+            uint8_t mod = modrm >> 6;
+            uint8_t rm_low = modrm & 7;
+            if ((mod == 1 || mod == 2) && rm_low != 4) {
+                ip++;
+                int64_t disp = 0;
+                if (mod == 1) {
+                    int8_t d8 = 0;
+                    if (!r3_mem_read_u8(image, ip, (uint8_t *)&d8)) { ip = cur_ip; break; }
+                    ip++;
+                    disp = d8;
+                } else {
+                    int32_t d32 = 0;
+                    if (!r3_mem_read_u32(image, ip, (uint32_t *)&d32)) { ip = cur_ip; break; }
+                    ip += 4;
+                    disp = d32;
+                }
+                int dst = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+                int base = rm_low | (pfx.rex_b ? 8 : 0);
+                emit_load_guest_gpr(jit, 0, base, is64);
+                if (is64) emit_mov_imm64(jit, 1, (uint64_t)disp);
+                else      emit_mov_imm32(jit, 1, (uint32_t)(int32_t)disp);
+                emit_host_alu_rr(jit, 0, is64, 0, 1); /* ADD RAX, RCX (LEA doesn't modify flags) */
+                emit_store_guest_gpr(jit, dst, 0, is64);
+                insn_count++;
+                continue;
+            }
+            ip = cur_ip;
+            break;
+        }
+
+        /* MOVSXD r64, r32 (0x63, mod==3, REX.W) */
+        if (op == 0x63 && is64) {
+            uint8_t modrm = 0;
+            if (!r3_mem_read_u8(image, ip, &modrm)) { ip = cur_ip; break; }
+            if ((modrm >> 6) == 3) {
+                ip++;
+                int dst = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+                int src = (modrm & 7) | (pfx.rex_b ? 8 : 0);
+                emit_load_guest_gpr(jit, 0, src, false);
+                emit_u8(jit, 0x48); emit_u8(jit, 0x63); emit_u8(jit, 0xC0); /* movsxd rax, eax */
+                jit->native_insns_emitted++;
+                emit_store_guest_gpr(jit, dst, 0, true);
+                insn_count++;
+                continue;
+            }
+            ip = cur_ip;
+            break;
+        }
+
         /* 32-bit i386 INC/DEC r32 (0x40..0x4F) */
         if (mode_32 && op >= 0x40 && op <= 0x4F) {
             int reg = op & 7;

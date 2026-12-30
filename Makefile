@@ -33,7 +33,15 @@ OBJC_OBJS := $(patsubst src/%.m,$(BUILD_DIR)/%.o,$(OBJC_SRCS))
 
 .PHONY: all app hook watcher install test test-hook pkg-tool mac-intel pkg-intel win64 win32 msi msi-x86 pkg dist clean
 
+ifeq ($(ARCH),arm64)
+all: $(BIN) $(HOOK_DYLIB) $(WATCHER) $(BUILD_DIR)/rosetta3-x86_64
+else
 all: $(BIN) $(HOOK_DYLIB) $(WATCHER)
+endif
+
+$(BUILD_DIR)/rosetta3-x86_64: | $(BUILD_DIR)
+	$(MAKE) ARCH=x86_64 BUILD_DIR=build/intel build/intel/rosetta3
+	cp build/intel/rosetta3 $@
 
 watcher: $(WATCHER)
 
@@ -81,6 +89,7 @@ app: $(BIN)
 install: app $(HOOK_DYLIB) $(WATCHER)
 	@mkdir -p "$$HOME/.local/bin" "$$HOME/.local/lib" "$$HOME/Applications" "$$HOME/Library/LaunchAgents"
 	@cp $(BIN) "$$HOME/.local/bin/rosetta3"
+	@if [ -f "$(BUILD_DIR)/rosetta3-x86_64" ]; then cp "$(BUILD_DIR)/rosetta3-x86_64" "$$HOME/.local/bin/rosetta3-x86_64"; fi
 	@cp $(WATCHER) "$$HOME/.local/bin/rosetta3-watcher"
 	@cp $(HOOK_DYLIB) "$$HOME/.local/lib/librosetta3_hook.dylib"
 	@codesign --force --entitlements entitlements.plist --sign - "$$HOME/.local/bin/rosetta3" "$$HOME/.local/bin/rosetta3-watcher" "$$HOME/.local/lib/librosetta3_hook.dylib"

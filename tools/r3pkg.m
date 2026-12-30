@@ -67,6 +67,12 @@ static int build_darwin_pkg(NSString *root, NSString *buildSubdir, NSString *arc
         if (!copy_item(src, dst)) return 1;
     }
 
+    NSString *r2Helper = [buildDir stringByAppendingPathComponent:@"rosetta3-x86_64"];
+    if ([fm fileExistsAtPath:r2Helper]) {
+        NSString *dst = [pkgRoot stringByAppendingPathComponent:@"usr/local/bin/rosetta3-x86_64"];
+        if (!copy_item(r2Helper, dst)) return 1;
+    }
+
     /* Bundle versioned XQuartz installers (if present in packaging/darwin/xquartz) */
     NSString *xqSrcDir = [root stringByAppendingPathComponent:@"packaging/darwin/xquartz"];
     NSArray<NSString *> *xqItems = [fm contentsOfDirectoryAtPath:xqSrcDir error:nil];

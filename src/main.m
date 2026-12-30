@@ -72,7 +72,7 @@ static void launchCLIInTerminal(NSString *elfPath) {
 static void printUsage(const char *prog) {
     fprintf(stderr,
             "Usage:\n"
-            "  %s [--trace] [--headless-gui] <elf-binary> [args...]\n"
+            "  %s [--trace] [--headless-gui] [--rosetta2] <elf-binary> [args...]\n"
             "  %s --convert <elf-binary> [-o <output-macho-or-.app>]\n"
             "  %s --inspect <elf-binary>\n"
             "  %s --detect-type <elf-binary>\n"
@@ -103,6 +103,7 @@ int main(int argc, const char *argv[]) {
         BOOL inspectOnly = NO;
         BOOL trace = NO;
         BOOL headlessGUI = NO;
+        BOOL useRosetta2 = (getenv("R3_ROSETTA2") != NULL);
         int binaryIdx = 1;
 
         while (binaryIdx < argc && argv[binaryIdx][0] == '-') {
@@ -143,6 +144,9 @@ int main(int argc, const char *argv[]) {
             } else if ([flag isEqualToString:@"--headless-gui"]) {
                 headlessGUI = YES;
                 binaryIdx++;
+            } else if ([flag isEqualToString:@"--rosetta2"]) {
+                useRosetta2 = YES;
+                binaryIdx++;
             } else if ([flag isEqualToString:@"--fix-elf"]) {
                 if (binaryIdx + 1 >= argc) {
                     printUsage(argv[0]);
@@ -172,6 +176,37 @@ int main(int argc, const char *argv[]) {
         }
 
         NSString *binaryPath = @(argv[binaryIdx]);
+#if defined(__aarch64__)
+        if (useRosetta2 && !inspectOnly && !getenv("R3_IN_ROSETTA2")) {
+            NSFileManager *fm = [NSFileManager defaultManager];
+            NSString *selfDir = [exePath stringByDeletingLastPathComponent];
+            NSArray<NSString *> *candidates = @[
+                [selfDir stringByAppendingPathComponent:@"rosetta3-x86_64"],
+                @"/usr/local/bin/rosetta3-x86_64",
+                [NSHomeDirectory() stringByAppendingPathComponent:@".local/bin/rosetta3-x86_64"],
+            ];
+            for (NSString *cand in candidates) {
+                if ([fm isExecutableFileAtPath:cand]) {
+                    setenv("R3_IN_ROSETTA2", "1", 1);
+                    char **r2argv = calloc((size_t)argc + 1, sizeof(char *));
+                    if (r2argv) {
+                        int j = 0;
+                        r2argv[j++] = (char *)cand.UTF8String;
+                        for (int i = 1; i < argc; i++) {
+                            if (strcmp(argv[i], "--rosetta2") == 0) continue;
+                            r2argv[j++] = (char *)argv[i];
+                        }
+                        r2argv[j] = NULL;
+                        execv(cand.UTF8String, r2argv);
+                        free(r2argv);
+                    }
+                    break;
+                }
+            }
+        }
+#else
+        (void)useRosetta2;
+#endif
         R3Translator *translator = [[R3Translator alloc] init];
         translator.traceSyscalls = trace;
         translator.headlessGUI = headlessGUI;
