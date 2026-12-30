@@ -996,19 +996,23 @@ static int run_cpu_loop(R3_GuestImage *image,
                 continue;
             }
         }
+        uint64_t tsig = atomic_load(&cpu->pending_signals);
         uint64_t psig = atomic_load(&image->pending_signals);
-        if (psig != 0 && !cpu->mode_32) {
+        uint64_t all_sig = tsig | psig;
+        if (all_sig != 0 && !cpu->mode_32) {
             for (int sig = 1; sig < 64; sig++) {
-                if (psig & (1ULL << sig)) {
-                    R3_SigAction sa = {0, 0, 0, 0};
-                    if (image->sig_lock_init) pthread_mutex_lock(&image->sig_lock);
-                    sa = image->sigactions[sig];
-                    if (sa.handler > 1 && (sa.flags & 0x80000000ULL /* SA_RESETHAND */)) {
-                        image->sigactions[sig].handler = 0;
-                    }
-                    if (image->sig_lock_init) pthread_mutex_unlock(&image->sig_lock);
+                if (all_sig & (1ULL << sig)) {
                     uint64_t mask = ~(1ULL << sig);
-                    if ((atomic_fetch_and(&image->pending_signals, mask) & (1ULL << sig)) != 0) {
+                    bool got = ((atomic_fetch_and(&cpu->pending_signals, mask) & (1ULL << sig)) != 0) ||
+                               ((atomic_fetch_and(&image->pending_signals, mask) & (1ULL << sig)) != 0);
+                    if (got) {
+                        R3_SigAction sa = {0, 0, 0, 0};
+                        if (image->sig_lock_init) pthread_mutex_lock(&image->sig_lock);
+                        sa = image->sigactions[sig];
+                        if (sa.handler > 1 && (sa.flags & 0x80000000ULL /* SA_RESETHAND */)) {
+                            image->sigactions[sig].handler = 0;
+                        }
+                        if (image->sig_lock_init) pthread_mutex_unlock(&image->sig_lock);
                         if (sa.handler > 1) {
                             R3_SigFrame64 frame;
                             frame.rip = cpu->rip;
@@ -1122,7 +1126,9 @@ static void *guest_pthread_entry(void *arg) {
     R3_GuestImage *image = boot->image;
     char err_buf[512] = {0};
 
+    r3_thread_register(boot->cpu.tid, &boot->cpu);
     int rc = run_cpu_loop(image, &boot->cpu, err_buf, sizeof(err_buf));
+    r3_thread_unregister(boot->cpu.tid);
     if (rc != 0 && err_buf[0] != '\0') {
         fprintf(stderr, "[rosetta3:thread:%d] %s\n", boot->cpu.tid, err_buf);
     }
@@ -1245,7 +1251,9 @@ int r3_x86_64_run(R3_GuestImage *image,
     cpu.mode_32 = image->is_32bit;
     cpu.trace = trace;
 
+    r3_thread_register(cpu.tid, &cpu);
     int rc = run_cpu_loop(image, &cpu, err_buf, err_buf_size);
+    r3_thread_unregister(cpu.tid);
 
     /* Drain all detached worker threads before returning so r3_elf_free() is UAF-safe */
     if (rc != 0) {

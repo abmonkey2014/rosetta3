@@ -568,10 +568,8 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
         case 260: /* fchownat */
             ret = 0;
             break;
-        case 62: /* kill */
-        case 200: /* tkill */
-        case 234: /* tgkill */ {
-            int lsig = (ctx->number == 234) ? (int)ctx->args[2] : (int)ctx->args[1];
+        case 62: /* kill */ {
+            int lsig = (int)ctx->args[1];
             if (lsig < 0 || lsig > 64) { ret = -LINUX_EINVAL; break; }
 #ifdef _WIN32
             ret = (lsig == 0) ? 0 : -LINUX_ENOSYS;
@@ -779,6 +777,12 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             ret = (int64_t)t;
             break;
         }
+        case 200: /* tkill */
+            ret = r3_sys_tkill(image, (int)ctx->args[0], (int)ctx->args[1]);
+            break;
+        case 234: /* tgkill */
+            ret = r3_sys_tkill(image, (int)ctx->args[1], (int)ctx->args[2]);
+            break;
         case 202: /* futex */
             ret = r3_sys_futex(image, ctx->args[0], (int)ctx->args[1], (uint32_t)ctx->args[2],
                             ctx->args[3], ctx->args[4], (uint32_t)ctx->args[5], false);

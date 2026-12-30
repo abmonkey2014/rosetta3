@@ -368,5 +368,6 @@ int64_t r3_sys_pipe2(R3_GuestImage *image, uint64_t fds_va, int flags);
 int64_t r3_sys_nanosleep_generic(R3_GuestImage *image, uint64_t req_va, uint64_t rem_va, bool time32);
 int r3_translate_linux_signal(int lsig);
 int64_t r3_sys_rt_sigaction(R3_GuestImage *image, int signum, uint64_t act_va, uint64_t oldact_va);
+int64_t r3_sys_tkill(R3_GuestImage *image, int tid, int sig);
 
 #endif

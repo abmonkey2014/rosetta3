@@ -1022,6 +1022,83 @@ void r3_clear_signal_image(R3_GuestImage *image) {
 #endif
 }
 
+#define R3_MAX_THREADS 512
+typedef struct {
+    bool           used;
+    int            tid;
+    pthread_t      pt;
+    R3_X86_64_CPU *cpu;
+} R3_ThreadSlot;
+
+static pthread_mutex_t g_thread_lock = PTHREAD_MUTEX_INITIALIZER;
+static R3_ThreadSlot   g_threads[R3_MAX_THREADS];
+
+void r3_thread_register(int tid, R3_X86_64_CPU *cpu) {
+    pthread_mutex_lock(&g_thread_lock);
+    for (int i = 0; i < R3_MAX_THREADS; i++) {
+        if (!g_threads[i].used) {
+            g_threads[i].used = true;
+            g_threads[i].tid = tid;
+            g_threads[i].pt = pthread_self();
+            g_threads[i].cpu = cpu;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_thread_lock);
+}
+
+void r3_thread_unregister(int tid) {
+    pthread_mutex_lock(&g_thread_lock);
+    for (int i = 0; i < R3_MAX_THREADS; i++) {
+        if (g_threads[i].used && g_threads[i].tid == tid) {
+            g_threads[i].used = false;
+            g_threads[i].cpu = NULL;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_thread_lock);
+}
+
+#ifndef _WIN32
+static void r3_sigusr2_wakeup(int s) { (void)s; }
+#endif
+
+int64_t r3_sys_tkill(R3_GuestImage *image, int tid, int sig) {
+    if (sig < 0 || sig >= 64) return -LINUX_EINVAL;
+    pthread_mutex_lock(&g_thread_lock);
+    R3_X86_64_CPU *target_cpu = NULL;
+    pthread_t target_pt = 0;
+    for (int i = 0; i < R3_MAX_THREADS; i++) {
+        if (g_threads[i].used && g_threads[i].tid == tid) {
+            target_cpu = g_threads[i].cpu;
+            target_pt = g_threads[i].pt;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_thread_lock);
+    if (!target_cpu) {
+        if (sig == 0) return -3; /* -ESRCH */
+        atomic_fetch_or(&image->pending_signals, (1ULL << sig));
+        return 0;
+    }
+    if (sig == 0) return 0;
+    atomic_fetch_or(&target_cpu->pending_signals, (1ULL << sig));
+#ifndef _WIN32
+    static atomic_bool usr2_installed = false;
+    if (!atomic_exchange(&usr2_installed, true)) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = r3_sigusr2_wakeup;
+        sa.sa_flags = 0; /* no SA_RESTART so blocked read/poll returns EINTR */
+        sigaction(SIGUSR2, &sa, NULL);
+    }
+    pthread_kill(target_pt, SIGUSR2);
+#else
+    (void)target_pt;
+#endif
+    return 0;
+}
+
 int64_t r3_sys_rt_sigaction(R3_GuestImage *image, int signum, uint64_t act_va, uint64_t oldact_va) {
     if (signum <= 0 || signum >= 65 || signum == 9 || signum == 19) return -LINUX_EINVAL;
     if (oldact_va != 0) {

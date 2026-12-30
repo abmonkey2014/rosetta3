@@ -81,6 +81,7 @@ typedef struct R3_X86_64_CPU {
     bool     is_vfork;
     R3_VforkState *vfork_state;
     uint64_t clear_child_tid;
+    atomic_uint_fast64_t pending_signals;
 
     uint64_t instructions_executed;
     bool mode_32;
@@ -108,6 +109,9 @@ int r3_x86_64_run(R3_GuestImage *image,
                   int *out_exit_code,
                   char *err_buf,
                   size_t err_buf_size);
+
+void r3_thread_register(int tid, R3_X86_64_CPU *cpu);
+void r3_thread_unregister(int tid);
 
 /* Spawn a new guest thread backed by a native macOS pthread (used by SYS_clone). */
 int r3_spawn_guest_thread(R3_GuestImage *image,
