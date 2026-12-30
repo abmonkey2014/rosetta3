@@ -1251,6 +1251,326 @@ int r3_exec_0f(R3_GuestImage *img, R3_X86_64_CPU *cpu, R3_Prefixes pfx,
         return 0;
     }
 
+    if (op2 == 0x77 || op2 == 0x0E) { /* EMMS / FEMMS */
+        cpu->fpu_top = 0;
+        cpu->fpu_sw = 0;
+        return 0;
+    }
+
+    if (op2 == 0x15) { /* UNPCKHPS / UNPCKHPD */
+        uint8_t modrm = 0;
+        if (!fetch_u8(img, cpu, &modrm)) return -1;
+        unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+        bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+        if (!decode_modrm_ea(img, cpu, &pfx, modrm, &is_reg, &rm_reg, &addr)) return -1;
+        uint8_t s[16] = {0}, d[16] = {0}, out[16] = {0};
+        memcpy(d, cpu->xmm[reg], 16);
+        if (is_reg) memcpy(s, cpu->xmm[rm_reg], 16);
+        else if (!r3_mem_read(img, addr, s, 16)) return -1;
+        if (pfx.op_size_16) {
+            memcpy(out + 0, d + 8, 8);
+            memcpy(out + 8, s + 8, 8);
+        } else {
+            memcpy(out + 0,  d + 8,  4);
+            memcpy(out + 4,  s + 8,  4);
+            memcpy(out + 8,  d + 12, 4);
+            memcpy(out + 12, s + 12, 4);
+        }
+        memcpy(cpu->xmm[reg], out, 16);
+        return 0;
+    }
+
+    if (op2 == 0x5B) { /* CVTDQ2PS / CVTPS2DQ / CVTTPS2DQ */
+        uint8_t modrm = 0;
+        if (!fetch_u8(img, cpu, &modrm)) return -1;
+        unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+        bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+        if (!decode_modrm_ea(img, cpu, &pfx, modrm, &is_reg, &rm_reg, &addr)) return -1;
+        uint8_t s[16] = {0};
+        if (is_reg) memcpy(s, cpu->xmm[rm_reg], 16);
+        else if (!r3_mem_read(img, addr, s, 16)) return -1;
+        if (!pfx.op_size_16 && !pfx.rep) { /* CVTDQ2PS */
+            int32_t iv[4]; float fv[4];
+            memcpy(iv, s, 16);
+            for (int i = 0; i < 4; i++) fv[i] = (float)iv[i];
+            memcpy(cpu->xmm[reg], fv, 16);
+        } else { /* CVTPS2DQ (66) / CVTTPS2DQ (F3) */
+            float fv[4]; int32_t iv[4];
+            memcpy(fv, s, 16);
+            for (int i = 0; i < 4; i++) {
+                float r = pfx.rep ? truncf(fv[i]) : rintf(fv[i]);
+                iv[i] = (isnan(r) || r >= 2147483648.0f || r < -2147483648.0f) ? (int32_t)0x80000000U : (int32_t)r;
+            }
+            memcpy(cpu->xmm[reg], iv, 16);
+        }
+        return 0;
+    }
+
+    if (op2 == 0xE6) { /* CVTTPD2DQ (66) / CVTPD2DQ (F2) / CVTDQ2PD (F3) */
+        uint8_t modrm = 0;
+        if (!fetch_u8(img, cpu, &modrm)) return -1;
+        unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+        bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+        if (!decode_modrm_ea(img, cpu, &pfx, modrm, &is_reg, &rm_reg, &addr)) return -1;
+        uint8_t s[16] = {0};
+        if (is_reg) memcpy(s, cpu->xmm[rm_reg], 16);
+        else if (!r3_mem_read(img, addr, s, pfx.rep ? 8 : 16)) return -1;
+        if (pfx.rep) { /* CVTDQ2PD */
+            int32_t iv[2]; double dv[2];
+            memcpy(iv, s, 8);
+            dv[0] = (double)iv[0]; dv[1] = (double)iv[1];
+            memcpy(cpu->xmm[reg], dv, 16);
+        } else {
+            double dv[2]; int32_t iv[4] = {0, 0, 0, 0};
+            memcpy(dv, s, 16);
+            for (int i = 0; i < 2; i++) {
+                double r = pfx.op_size_16 ? trunc(dv[i]) : rint(dv[i]);
+                iv[i] = (isnan(r) || r > 2147483647.0 || r < -2147483648.0) ? (int32_t)0x80000000U : (int32_t)r;
+            }
+            memcpy(cpu->xmm[reg], iv, 16);
+        }
+        return 0;
+    }
+
+    if (op2 == 0xF5) { /* PMADDWD xmm, xmm/m128 */
+        uint8_t modrm = 0;
+        if (!fetch_u8(img, cpu, &modrm)) return -1;
+        unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+        bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+        if (!decode_modrm_ea(img, cpu, &pfx, modrm, &is_reg, &rm_reg, &addr)) return -1;
+        int16_t a[8], b[8] = {0}; int32_t r[4];
+        memcpy(a, cpu->xmm[reg], 16);
+        if (is_reg) memcpy(b, cpu->xmm[rm_reg], 16);
+        else if (!r3_mem_read(img, addr, b, 16)) return -1;
+        for (int i = 0; i < 4; i++) {
+            r[i] = (int32_t)a[i*2] * (int32_t)b[i*2] + (int32_t)a[i*2+1] * (int32_t)b[i*2+1];
+        }
+        memcpy(cpu->xmm[reg], r, 16);
+        return 0;
+    }
+
+    if (op2 == 0xF6) { /* PSADBW xmm, xmm/m128 */
+        uint8_t modrm = 0;
+        if (!fetch_u8(img, cpu, &modrm)) return -1;
+        unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+        bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+        if (!decode_modrm_ea(img, cpu, &pfx, modrm, &is_reg, &rm_reg, &addr)) return -1;
+        uint8_t a[16], b[16] = {0};
+        memcpy(a, cpu->xmm[reg], 16);
+        if (is_reg) memcpy(b, cpu->xmm[rm_reg], 16);
+        else if (!r3_mem_read(img, addr, b, 16)) return -1;
+        uint64_t s0 = 0, s1 = 0;
+        for (int i = 0; i < 8; i++) {
+            int d0 = (int)a[i] - (int)b[i]; s0 += (uint64_t)(d0 < 0 ? -d0 : d0);
+            int d1 = (int)a[i+8] - (int)b[i+8]; s1 += (uint64_t)(d1 < 0 ? -d1 : d1);
+        }
+        memcpy(cpu->xmm[reg], &s0, 8);
+        memcpy(cpu->xmm[reg] + 8, &s1, 8);
+        return 0;
+    }
+
+    if (op2 == 0xE0 || op2 == 0xE3) { /* PAVGB / PAVGW */
+        uint8_t modrm = 0;
+        if (!fetch_u8(img, cpu, &modrm)) return -1;
+        unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+        bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+        if (!decode_modrm_ea(img, cpu, &pfx, modrm, &is_reg, &rm_reg, &addr)) return -1;
+        uint8_t a[16], b[16] = {0};
+        memcpy(a, cpu->xmm[reg], 16);
+        if (is_reg) memcpy(b, cpu->xmm[rm_reg], 16);
+        else if (!r3_mem_read(img, addr, b, 16)) return -1;
+        if (op2 == 0xE0) {
+            for (int i = 0; i < 16; i++) a[i] = (uint8_t)(((unsigned)a[i] + (unsigned)b[i] + 1U) >> 1);
+        } else {
+            uint16_t wa[8], wb[8];
+            memcpy(wa, a, 16); memcpy(wb, b, 16);
+            for (int i = 0; i < 8; i++) wa[i] = (uint16_t)(((uint32_t)wa[i] + (uint32_t)wb[i] + 1U) >> 1);
+            memcpy(a, wa, 16);
+        }
+        memcpy(cpu->xmm[reg], a, 16);
+        return 0;
+    }
+
+    if (op2 == 0xD1 || op2 == 0xD2 || op2 == 0xD3 ||
+        op2 == 0xE1 || op2 == 0xE2 ||
+        op2 == 0xF1 || op2 == 0xF2 || op2 == 0xF3) { /* PSRL/PSRA/PSLL W/D/Q xmm, xmm/m128 */
+        uint8_t modrm = 0;
+        if (!fetch_u8(img, cpu, &modrm)) return -1;
+        unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+        bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+        if (!decode_modrm_ea(img, cpu, &pfx, modrm, &is_reg, &rm_reg, &addr)) return -1;
+        uint64_t cnt = 0;
+        if (is_reg) memcpy(&cnt, cpu->xmm[rm_reg], 8);
+        else if (!r3_mem_read(img, addr, &cnt, 8)) return -1;
+        uint8_t low = op2 & 0x0F;
+        uint8_t hi  = op2 >> 4;
+        if (low == 1) { /* W */
+            uint16_t w[8]; memcpy(w, cpu->xmm[reg], 16);
+            for (int i = 0; i < 8; i++) {
+                if (hi == 0xD) w[i] = (cnt >= 16) ? 0 : (uint16_t)(w[i] >> cnt);
+                else if (hi == 0xE) w[i] = (cnt >= 16) ? (uint16_t)((int16_t)w[i] >> 15) : (uint16_t)((int16_t)w[i] >> cnt);
+                else w[i] = (cnt >= 16) ? 0 : (uint16_t)(w[i] << cnt);
+            }
+            memcpy(cpu->xmm[reg], w, 16);
+        } else if (low == 2) { /* D */
+            uint32_t d[4]; memcpy(d, cpu->xmm[reg], 16);
+            for (int i = 0; i < 4; i++) {
+                if (hi == 0xD) d[i] = (cnt >= 32) ? 0 : (d[i] >> cnt);
+                else if (hi == 0xE) d[i] = (cnt >= 32) ? (uint32_t)((int32_t)d[i] >> 31) : (uint32_t)((int32_t)d[i] >> cnt);
+                else d[i] = (cnt >= 32) ? 0 : (d[i] << cnt);
+            }
+            memcpy(cpu->xmm[reg], d, 16);
+        } else { /* Q */
+            uint64_t q[2]; memcpy(q, cpu->xmm[reg], 16);
+            for (int i = 0; i < 2; i++) {
+                if (hi == 0xD) q[i] = (cnt >= 64) ? 0 : (q[i] >> cnt);
+                else q[i] = (cnt >= 64) ? 0 : (q[i] << cnt);
+            }
+            memcpy(cpu->xmm[reg], q, 16);
+        }
+        return 0;
+    }
+
+    if (op2 == 0x63 || op2 == 0x6B) { /* PACKSSWB / PACKSSDW */
+        uint8_t modrm = 0;
+        if (!fetch_u8(img, cpu, &modrm)) return -1;
+        unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+        bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+        if (!decode_modrm_ea(img, cpu, &pfx, modrm, &is_reg, &rm_reg, &addr)) return -1;
+        uint8_t s[16] = {0};
+        if (is_reg) memcpy(s, cpu->xmm[rm_reg], 16);
+        else if (!r3_mem_read(img, addr, s, 16)) return -1;
+        if (op2 == 0x63) { /* PACKSSWB */
+            int16_t a[8], b[8]; int8_t out[16];
+            memcpy(a, cpu->xmm[reg], 16); memcpy(b, s, 16);
+            for (int i = 0; i < 8; i++) {
+                int16_t v = a[i]; out[i] = (int8_t)(v < -128 ? -128 : (v > 127 ? 127 : v));
+                v = b[i]; out[i+8] = (int8_t)(v < -128 ? -128 : (v > 127 ? 127 : v));
+            }
+            memcpy(cpu->xmm[reg], out, 16);
+        } else { /* PACKSSDW */
+            int32_t a[4], b[4]; int16_t out[8];
+            memcpy(a, cpu->xmm[reg], 16); memcpy(b, s, 16);
+            for (int i = 0; i < 4; i++) {
+                int32_t v = a[i]; out[i] = (int16_t)(v < -32768 ? -32768 : (v > 32767 ? 32767 : v));
+                v = b[i]; out[i+4] = (int16_t)(v < -32768 ? -32768 : (v > 32767 ? 32767 : v));
+            }
+            memcpy(cpu->xmm[reg], out, 16);
+        }
+        return 0;
+    }
+
+    if (op2 == 0x68 || op2 == 0x69 || op2 == 0x6A || op2 == 0x6C || op2 == 0x6D) {
+        /* PUNPCKHBW / PUNPCKHWD / PUNPCKHDQ / PUNPCKLQDQ / PUNPCKHQDQ */
+        uint8_t modrm = 0;
+        if (!fetch_u8(img, cpu, &modrm)) return -1;
+        unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+        bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+        if (!decode_modrm_ea(img, cpu, &pfx, modrm, &is_reg, &rm_reg, &addr)) return -1;
+        uint8_t d[16], s[16] = {0}, out[16] = {0};
+        memcpy(d, cpu->xmm[reg], 16);
+        if (is_reg) memcpy(s, cpu->xmm[rm_reg], 16);
+        else if (!r3_mem_read(img, addr, s, 16)) return -1;
+        if (op2 == 0x68) {
+            for (int i = 0; i < 8; i++) { out[i*2] = d[8+i]; out[i*2+1] = s[8+i]; }
+        } else if (op2 == 0x69) {
+            for (int i = 0; i < 4; i++) { memcpy(out + i*4, d + 8 + i*2, 2); memcpy(out + i*4 + 2, s + 8 + i*2, 2); }
+        } else if (op2 == 0x6A) {
+            for (int i = 0; i < 2; i++) { memcpy(out + i*8, d + 8 + i*4, 4); memcpy(out + i*8 + 4, s + 8 + i*4, 4); }
+        } else if (op2 == 0x6C) {
+            memcpy(out, d, 8); memcpy(out + 8, s, 8);
+        } else {
+            memcpy(out, d + 8, 8); memcpy(out + 8, s + 8, 8);
+        }
+        memcpy(cpu->xmm[reg], out, 16);
+        return 0;
+    }
+
+    if (op2 == 0xEC || op2 == 0xED || op2 == 0xE8 || op2 == 0xE9 ||
+        op2 == 0xEA || op2 == 0xEE || op2 == 0xDA || op2 == 0xDE) {
+        /* PADDSB/W, PSUBSB/W, PMINSW, PMAXSW, PMINUB, PMAXUB */
+        uint8_t modrm = 0;
+        if (!fetch_u8(img, cpu, &modrm)) return -1;
+        unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+        bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+        if (!decode_modrm_ea(img, cpu, &pfx, modrm, &is_reg, &rm_reg, &addr)) return -1;
+        uint8_t d[16], s[16] = {0};
+        memcpy(d, cpu->xmm[reg], 16);
+        if (is_reg) memcpy(s, cpu->xmm[rm_reg], 16);
+        else if (!r3_mem_read(img, addr, s, 16)) return -1;
+        if (op2 == 0xEC || op2 == 0xE8) {
+            for (int i = 0; i < 16; i++) {
+                int v = (op2 == 0xEC) ? ((int)(int8_t)d[i] + (int)(int8_t)s[i]) : ((int)(int8_t)d[i] - (int)(int8_t)s[i]);
+                d[i] = (uint8_t)(int8_t)(v < -128 ? -128 : (v > 127 ? 127 : v));
+            }
+        } else if (op2 == 0xDA || op2 == 0xDE) {
+            for (int i = 0; i < 16; i++) {
+                d[i] = (op2 == 0xDA) ? (d[i] < s[i] ? d[i] : s[i]) : (d[i] > s[i] ? d[i] : s[i]);
+            }
+        } else {
+            int16_t wd[8], ws[8];
+            memcpy(wd, d, 16); memcpy(ws, s, 16);
+            for (int i = 0; i < 8; i++) {
+                if (op2 == 0xED || op2 == 0xE9) {
+                    int v = (op2 == 0xED) ? ((int)wd[i] + (int)ws[i]) : ((int)wd[i] - (int)ws[i]);
+                    wd[i] = (int16_t)(v < -32768 ? -32768 : (v > 32767 ? 32767 : v));
+                } else if (op2 == 0xEA) {
+                    wd[i] = wd[i] < ws[i] ? wd[i] : ws[i];
+                } else {
+                    wd[i] = wd[i] > ws[i] ? wd[i] : ws[i];
+                }
+            }
+            memcpy(d, wd, 16);
+        }
+        memcpy(cpu->xmm[reg], d, 16);
+        return 0;
+    }
+
+    if (op2 == 0xE4 || op2 == 0xE5) { /* PMULHUW / PMULHW */
+        uint8_t modrm = 0;
+        if (!fetch_u8(img, cpu, &modrm)) return -1;
+        unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+        bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+        if (!decode_modrm_ea(img, cpu, &pfx, modrm, &is_reg, &rm_reg, &addr)) return -1;
+        uint16_t a[8], b[8] = {0}, out[8];
+        memcpy(a, cpu->xmm[reg], 16);
+        if (is_reg) memcpy(b, cpu->xmm[rm_reg], 16);
+        else if (!r3_mem_read(img, addr, b, 16)) return -1;
+        for (int i = 0; i < 8; i++) {
+            if (op2 == 0xE4) {
+                uint32_t p = (uint32_t)a[i] * (uint32_t)b[i];
+                out[i] = (uint16_t)(p >> 16);
+            } else {
+                int32_t p = (int32_t)(int16_t)a[i] * (int32_t)(int16_t)b[i];
+                out[i] = (uint16_t)((uint32_t)p >> 16);
+            }
+        }
+        memcpy(cpu->xmm[reg], out, 16);
+        return 0;
+    }
+
+    if (op2 == 0xDD || op2 == 0xD9) { /* PADDUSW / PSUBUSW */
+        uint8_t modrm = 0;
+        if (!fetch_u8(img, cpu, &modrm)) return -1;
+        unsigned reg = ((modrm >> 3) & 7) | (pfx.rex_r ? 8 : 0);
+        bool is_reg = false; unsigned rm_reg = 0; uint64_t addr = 0;
+        if (!decode_modrm_ea(img, cpu, &pfx, modrm, &is_reg, &rm_reg, &addr)) return -1;
+        uint16_t d[8], s[8] = {0};
+        memcpy(d, cpu->xmm[reg], 16);
+        if (is_reg) memcpy(s, cpu->xmm[rm_reg], 16);
+        else if (!r3_mem_read(img, addr, s, 16)) return -1;
+        for (int i = 0; i < 8; i++) {
+            if (op2 == 0xDD) {
+                uint32_t v = (uint32_t)d[i] + (uint32_t)s[i];
+                d[i] = (uint16_t)(v > 0xFFFFU ? 0xFFFFU : v);
+            } else {
+                d[i] = (d[i] > s[i]) ? (uint16_t)(d[i] - s[i]) : 0;
+            }
+        }
+        memcpy(cpu->xmm[reg], d, 16);
+        return 0;
+    }
+
     snprintf(err_buf, err_sz, "Unsupported 0x0F opcode 0x%02x at RIP=0x%llx",
              op2, (unsigned long long)start_rip);
     return -1;

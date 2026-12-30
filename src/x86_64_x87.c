@@ -1,5 +1,14 @@
 #include "x86_64_internal.h"
 
+static inline double x87_round_cw(const R3_X86_64_CPU *cpu, double d) {
+    switch ((cpu->fpu_cw >> 10) & 3) {
+        case 1: return floor(d);
+        case 2: return ceil(d);
+        case 3: return trunc(d);
+        default: return rint(d);
+    }
+}
+
 int r3_exec_x87(R3_GuestImage *img,
                     R3_X86_64_CPU *cpu,
                     const R3_Prefixes *pfx,
@@ -206,7 +215,13 @@ int r3_exec_x87(R3_GuestImage *img,
     if (op == 0xDF) {
         if (reg == 0) { int16_t iv = 0; if (!r3_mem_read(img, addr, &iv, 2)) return -1; fpu_push(cpu, (double)iv); return 0; }
         if (reg == 5) { int64_t iv = 0; if (!r3_mem_read(img, addr, &iv, 8)) return -1; fpu_push(cpu, (double)iv); return 0; } /* FILD m64 */
-        if (reg == 7 || reg == 4) { int64_t iv = (reg == 4) ? (int64_t)fpu_pop(cpu) : (int64_t)llround(fpu_pop(cpu)); return r3_mem_write(img, addr, &iv, 8) ? 0 : -1; } /* FISTP m64 */
+        if (reg == 7 || reg == 4) { /* FISTP m64 */
+            double d = fpu_pop(cpu);
+            double r = (reg == 4) ? d : x87_round_cw(cpu, d);
+            int64_t iv = (isnan(r) || r >= 9223372036854775808.0 || r < -9223372036854775808.0)
+                ? (int64_t)0x8000000000000000ULL : (int64_t)r;
+            return r3_mem_write(img, addr, &iv, 8) ? 0 : -1;
+        }
     }
     snprintf(err_buf, err_sz, "Unsupported x87 mem op 0x%02x reg=%u at RIP=0x%llx",
              op, reg, (unsigned long long)start_rip);
