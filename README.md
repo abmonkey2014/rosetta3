@@ -1,4 +1,4 @@
-# Rosetta3 — macOS ELF Binary Translator (C11 + Objective-C)
+# Rosetta3: macOS ELF Binary Translator (C11 + Objective-C)
 
 > **Disclaimer:** Rosetta3 is an independent hobby project and is **not** made by, affiliated with, or endorsed by Apple Inc.
 >
