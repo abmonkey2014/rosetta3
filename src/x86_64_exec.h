@@ -59,6 +59,7 @@ typedef struct R3_X86_64_CPU {
     /* Thread identity & pthread_join futex clear-on-exit address */
     int      tid;
     bool     is_thread;
+    bool     is_vfork;
     uint64_t clear_child_tid;
 
     uint64_t instructions_executed;
@@ -86,7 +87,8 @@ int r3_spawn_guest_thread(R3_GuestImage *image,
                           bool set_gs,
                           const R3_TlsDesc *new_tls_slot,
                           uint64_t clear_tid_addr,
-                          int child_tid);
+                          int child_tid,
+                          bool wait_vfork);
 
 #ifdef __cplusplus
 }

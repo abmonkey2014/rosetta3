@@ -304,6 +304,7 @@ static BOOL isELFMagicAtPath(NSString *path) {
     }
 
     r3_cocoa_gui_set_headless(self.headlessGUI ? true : false);
+    signal(SIGPIPE, SIG_IGN);
 
     int exitCode = 0;
     if (image.header.e_machine == EM_X86_64 || image.header.e_machine == EM_386) {

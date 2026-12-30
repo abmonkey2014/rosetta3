@@ -2641,8 +2641,15 @@ static int run_cpu_loop(R3_GuestImage *image,
 }
 
 typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t  cv;
+    bool            done;
+} R3_VforkSync;
+
+typedef struct {
     R3_GuestImage *image;
     R3_X86_64_CPU  cpu;
+    R3_VforkSync  *vfork_sync;
 } R3_ThreadBoot;
 
 static void *guest_pthread_entry(void *arg) {
@@ -2661,6 +2668,13 @@ static void *guest_pthread_entry(void *arg) {
         r3_futex_wake(image, boot->cpu.clear_child_tid, 1);
     }
 
+    if (boot->vfork_sync) {
+        pthread_mutex_lock(&boot->vfork_sync->mu);
+        boot->vfork_sync->done = true;
+        pthread_cond_signal(&boot->vfork_sync->cv);
+        pthread_mutex_unlock(&boot->vfork_sync->mu);
+    }
+
     atomic_fetch_sub(&image->active_threads, 1);
     free(boot);
     return NULL;
@@ -2676,9 +2690,18 @@ int r3_spawn_guest_thread(R3_GuestImage *image,
                           bool set_gs,
                           const R3_TlsDesc *new_tls_slot,
                           uint64_t clear_tid_addr,
-                          int child_tid) {
+                          int child_tid,
+                          bool wait_vfork) {
     R3_ThreadBoot *boot = calloc(1, sizeof(R3_ThreadBoot));
     if (!boot) return -1;
+
+    R3_VforkSync vfork_sync;
+    if (wait_vfork) {
+        pthread_mutex_init(&vfork_sync.mu, NULL);
+        pthread_cond_init(&vfork_sync.cv, NULL);
+        vfork_sync.done = false;
+        boot->vfork_sync = &vfork_sync;
+    }
 
     boot->image = image;
     boot->cpu = *parent_cpu;
@@ -2695,6 +2718,7 @@ int r3_spawn_guest_thread(R3_GuestImage *image,
     }
     boot->cpu.tid = child_tid;
     boot->cpu.is_thread = true;
+    boot->cpu.is_vfork = wait_vfork;
     boot->cpu.clear_child_tid = clear_tid_addr;
     boot->cpu.instructions_executed = 0;
     boot->cpu.halted = false;
@@ -2709,8 +2733,22 @@ int r3_spawn_guest_thread(R3_GuestImage *image,
     pthread_attr_destroy(&attr);
     if (rc != 0) {
         atomic_fetch_sub(&image->active_threads, 1);
+        if (wait_vfork) {
+            pthread_cond_destroy(&vfork_sync.cv);
+            pthread_mutex_destroy(&vfork_sync.mu);
+        }
         free(boot);
         return -1;
+    }
+
+    if (wait_vfork) {
+        pthread_mutex_lock(&vfork_sync.mu);
+        while (!vfork_sync.done) {
+            pthread_cond_wait(&vfork_sync.cv, &vfork_sync.mu);
+        }
+        pthread_mutex_unlock(&vfork_sync.mu);
+        pthread_cond_destroy(&vfork_sync.cv);
+        pthread_mutex_destroy(&vfork_sync.mu);
     }
     return 0;
 }

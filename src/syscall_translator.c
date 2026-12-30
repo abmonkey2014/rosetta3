@@ -1538,7 +1538,8 @@ static int64_t sys_clone_common(R3_GuestImage *image,
                                        set_gs,
                                        tls_ptr,
                                        clear_va,
-                                       child_tid);
+                                       child_tid,
+                                       (flags & 0x4000 /* CLONE_VFORK */) != 0);
         if (rc != 0) return -EAGAIN;
         return child_tid;
     }
@@ -2148,12 +2149,14 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             ctx->exit_code = (int)(ctx->args[0] & 0xff);
             ret = 0;
             break;
-        case 231: /* exit_group (entire process) */
+        case 231: /* exit_group (entire process, unless vfork child) */
             ctx->exited = true;
-            ctx->exit_group = true;
             ctx->exit_code = (int)(ctx->args[0] & 0xff);
-            atomic_store(&image->process_exit_code, ctx->exit_code);
-            atomic_store(&image->process_exited, true);
+            if (!ctx->cpu || !ctx->cpu->is_vfork) {
+                ctx->exit_group = true;
+                atomic_store(&image->process_exit_code, ctx->exit_code);
+                atomic_store(&image->process_exited, true);
+            }
             ret = 0;
             break;
         case 63: /* uname */
