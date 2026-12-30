@@ -4,44 +4,6 @@
 #include <termios.h>
 #endif
 
-#ifndef _WIN32
-static int r3_translate_linux_signal(int lsig) {
-    if (lsig <= 0) return lsig;
-    switch (lsig) {
-        case 1:  return SIGHUP;
-        case 2:  return SIGINT;
-        case 3:  return SIGQUIT;
-        case 4:  return SIGILL;
-        case 5:  return SIGTRAP;
-        case 6:  return SIGABRT;
-        case 7:  return SIGBUS;
-        case 8:  return SIGFPE;
-        case 9:  return SIGKILL;
-        case 10: return SIGUSR1;
-        case 11: return SIGSEGV;
-        case 12: return SIGUSR2;
-        case 13: return SIGPIPE;
-        case 14: return SIGALRM;
-        case 15: return SIGTERM;
-        case 17: return SIGCHLD;
-        case 18: return SIGCONT;
-        case 19: return SIGSTOP;
-        case 20: return SIGTSTP;
-        case 21: return SIGTTIN;
-        case 22: return SIGTTOU;
-        case 23: return SIGURG;
-        case 24: return SIGXCPU;
-        case 25: return SIGXFSZ;
-        case 26: return SIGVTALRM;
-        case 27: return SIGPROF;
-        case 28: return SIGWINCH;
-        case 29: return SIGIO;
-        case 31: return SIGSYS;
-        default: return -1;
-    }
-}
-#endif
-
 const char *r3_syscall_name_x86_64(uint64_t nr) {
     switch (nr) {
         case 0:   return "read";
@@ -195,9 +157,32 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             ret = r3_sys_mmap(image, ctx->args[0], ctx->args[1], ctx->args[2],
                            ctx->args[3], (int64_t)ctx->args[4], ctx->args[5]);
             break;
-        case 10: /* mprotect */
+        case 10: /* mprotect */ {
+            uint32_t pflags = (uint32_t)(ctx->args[2] & (PF_R | PF_W | PF_X));
+            ret = r3_mem_mprotect(image, ctx->args[0], (size_t)ctx->args[1], pflags) == 0 ? 0 : -LINUX_EINVAL;
+            break;
+        }
         case 11: /* munmap */
+            ret = r3_mem_munmap(image, ctx->args[0], (size_t)ctx->args[1]) == 0 ? 0 : -LINUX_EINVAL;
+            break;
         case 13: /* rt_sigaction */
+            ret = r3_sys_rt_sigaction(image, (int)ctx->args[0], ctx->args[1], ctx->args[2]);
+            break;
+        case 15: /* rt_sigreturn */ {
+            if (ctx->cpu) {
+                uint64_t sp = ctx->cpu->gpr[R3_REG_RSP];
+                uint64_t frame[18];
+                if (r3_mem_read(image, sp, frame, sizeof(frame))) {
+                    ctx->cpu->rip = frame[0];
+                    ctx->cpu->rflags = frame[1];
+                    for (int g = 0; g < 16; g++) ctx->cpu->gpr[g] = frame[2 + g];
+                    ret = (int64_t)ctx->cpu->gpr[R3_REG_RAX];
+                    break;
+                }
+            }
+            ret = 0;
+            break;
+        }
         case 14: /* rt_sigprocmask */
         case 131: /* sigaltstack */
         case 157: /* prctl */

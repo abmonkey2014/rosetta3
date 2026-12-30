@@ -65,6 +65,13 @@ extern "C" {
 #define AT_EXECFN   31
 
 typedef struct {
+    uint64_t handler;
+    uint64_t flags;
+    uint64_t restorer;
+    uint64_t mask;
+} R3_SigAction;
+
+typedef struct {
     unsigned char e_ident[EI_NIDENT];
     uint16_t e_type;
     uint16_t e_machine;
@@ -178,6 +185,9 @@ typedef struct {
     atomic_int  process_exit_code;
     atomic_int  next_tid;
     atomic_int  active_threads;
+    atomic_uint_fast64_t jit_epoch;
+    atomic_uint_fast64_t pending_signals;
+    R3_SigAction sigactions[65];
 
     R3_Segment *segments;
     size_t segment_count;
@@ -217,6 +227,12 @@ bool r3_mem_write_u64(R3_GuestImage *image, uint64_t vaddr, uint64_t val);
 
 /* Add an anonymous memory region (used by brk/mmap/stack/clone). */
 int r3_mem_map_anon(R3_GuestImage *image, uint64_t vaddr, size_t size, uint32_t flags);
+
+/* Unmap a guest memory range (real munmap + JIT epoch invalidation). */
+int r3_mem_munmap(R3_GuestImage *image, uint64_t vaddr, size_t size);
+
+/* Update protection flags on a guest memory range (real mprotect + JIT epoch invalidation). */
+int r3_mem_mprotect(R3_GuestImage *image, uint64_t vaddr, size_t size, uint32_t flags);
 
 /* Allocate a fresh anonymous region from image->mmap_cursor (thread-safe). */
 uint64_t r3_mem_alloc_anon(R3_GuestImage *image, size_t size, uint32_t flags);

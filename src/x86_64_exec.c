@@ -982,6 +982,33 @@ static int run_cpu_loop(R3_GuestImage *image,
     uint64_t trace_start = trace_env ? (uint64_t)strtoull(trace_env, NULL, 10) : 0;
 
     while (!cpu->halted && !atomic_load(&image->process_exited)) {
+        uint64_t psig = atomic_load(&image->pending_signals);
+        if (psig != 0 && !cpu->mode_32) {
+            for (int sig = 1; sig < 64; sig++) {
+                if (psig & (1ULL << sig)) {
+                    uint64_t mask = ~(1ULL << sig);
+                    if ((atomic_fetch_and(&image->pending_signals, mask) & (1ULL << sig)) != 0) {
+                        R3_SigAction sa = image->sigactions[sig];
+                        if (sa.handler > 1 && sa.restorer != 0) {
+                            uint64_t frame[18];
+                            frame[0] = cpu->rip;
+                            frame[1] = cpu->rflags;
+                            for (int g = 0; g < 16; g++) frame[2 + g] = cpu->gpr[g];
+                            uint64_t new_sp = (cpu->gpr[R3_REG_RSP] - sizeof(frame) - 8) & ~15ULL;
+                            if (r3_mem_write(image, new_sp + 8, frame, sizeof(frame)) &&
+                                r3_mem_write_u64(image, new_sp, sa.restorer)) {
+                                cpu->gpr[R3_REG_RSP] = new_sp;
+                                cpu->gpr[R3_REG_RDI] = (uint64_t)sig;
+                                cpu->gpr[R3_REG_RSI] = 0;
+                                cpu->gpr[R3_REG_RDX] = 0;
+                                cpu->rip = sa.handler;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
         if (max_insns > 0 && cpu->instructions_executed >= max_insns) {
             if (err_buf && err_buf_size > 0) {
                 snprintf(err_buf, err_buf_size, "Execution aborted: instruction limit reached");

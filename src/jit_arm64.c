@@ -419,6 +419,13 @@ bool r3_jit_try_exec(R3_JitContext *jit, R3_GuestImage *image, R3_X86_64_CPU *cp
         return false;
     }
 
+    uint64_t epoch = atomic_load(&image->jit_epoch);
+    if (epoch != jit->seen_epoch) {
+        memset(jit->table, 0, jit->table_cap * sizeof(R3_JitEntry));
+        jit->code_used = 0;
+        jit->seen_epoch = epoch;
+    }
+
     uint64_t rip = cpu->rip;
     R3_JitEntry *slot = &jit->table[jit_hash(rip)];
     if (slot->valid && slot->guest_rip == rip) {

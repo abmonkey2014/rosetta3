@@ -477,16 +477,16 @@ int64_t r3_sys_mmap(R3_GuestImage *image,
     }
     uint64_t aligned_len = (length + 4095ULL) & ~4095ULL;
     uint32_t flags = (uint32_t)(prot & (PF_R | PF_W | PF_X));
-    if (flags == 0) flags = PF_R | PF_W;
+    uint32_t init_flags = (!is_anon && fd >= 0) ? (flags | PF_W) : flags;
 
     uint64_t map_addr = 0;
     if (is_fixed && addr != 0) {
         map_addr = addr & ~4095ULL;
-        if (r3_mem_map_anon(image, map_addr, (size_t)aligned_len, flags | PF_W) != 0) {
+        if (r3_mem_map_anon(image, map_addr, (size_t)aligned_len, init_flags) != 0) {
             return -ENOMEM;
         }
     } else {
-        map_addr = r3_mem_alloc_anon(image, (size_t)aligned_len, flags | PF_W);
+        map_addr = r3_mem_alloc_anon(image, (size_t)aligned_len, init_flags);
         if (map_addr == 0) return -ENOMEM;
     }
 
@@ -494,6 +494,9 @@ int64_t r3_sys_mmap(R3_GuestImage *image,
         uint8_t *dst = r3_mem_translate(image, map_addr, (size_t)length, true);
         if (dst) {
             (void)pread((int)fd, dst, (size_t)length, (off_t)offset);
+        }
+        if (init_flags != flags) {
+            r3_mem_mprotect(image, map_addr, (size_t)aligned_len, flags);
         }
     }
     return (int64_t)map_addr;

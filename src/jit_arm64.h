@@ -31,6 +31,7 @@ typedef struct {
     uint64_t     block_hits;
     uint64_t     native_insns_emitted;
     uint64_t     native_insns_executed;
+    uint64_t     seen_epoch;
 } R3_JitContext;
 
 /* Initialize the Apple Silicon MAP_JIT executable code cache. */

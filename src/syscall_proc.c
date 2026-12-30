@@ -853,3 +853,98 @@ int64_t r3_sys_nanosleep_generic(R3_GuestImage *image, uint64_t req_va, uint64_t
     return rc < 0 ? r3_map_darwin_errno(errno) : 0;
 }
 
+int r3_translate_linux_signal(int lsig) {
+    if (lsig <= 0) return lsig;
+#ifdef _WIN32
+    return (lsig == 2 || lsig == 4 || lsig == 6 || lsig == 8 || lsig == 11 || lsig == 15) ? lsig : -1;
+#else
+    switch (lsig) {
+        case 1:  return SIGHUP;
+        case 2:  return SIGINT;
+        case 3:  return SIGQUIT;
+        case 4:  return SIGILL;
+        case 5:  return SIGTRAP;
+        case 6:  return SIGABRT;
+        case 7:  return SIGBUS;
+        case 8:  return SIGFPE;
+        case 9:  return SIGKILL;
+        case 10: return SIGUSR1;
+        case 11: return SIGSEGV;
+        case 12: return SIGUSR2;
+        case 13: return SIGPIPE;
+        case 14: return SIGALRM;
+        case 15: return SIGTERM;
+        case 17: return SIGCHLD;
+        case 18: return SIGCONT;
+        case 19: return SIGSTOP;
+        case 20: return SIGTSTP;
+        case 21: return SIGTTIN;
+        case 22: return SIGTTOU;
+        case 23: return SIGURG;
+        case 24: return SIGXCPU;
+        case 25: return SIGXFSZ;
+        case 26: return SIGVTALRM;
+        case 27: return SIGPROF;
+        case 28: return SIGWINCH;
+        case 29: return SIGIO;
+        case 31: return SIGSYS;
+        default: return -1;
+    }
+#endif
+}
+
+#ifndef _WIN32
+static R3_GuestImage * volatile g_sig_image = NULL;
+static int g_host_to_linux_sig[65];
+
+static void r3_host_signal_trampoline(int hsig) {
+    R3_GuestImage *img = g_sig_image;
+    if (!img || hsig <= 0 || hsig >= 65) return;
+    int lsig = g_host_to_linux_sig[hsig];
+    if (lsig > 0 && lsig < 64) {
+        atomic_fetch_or(&img->pending_signals, (1ULL << lsig));
+    }
+}
+#endif
+
+int64_t r3_sys_rt_sigaction(R3_GuestImage *image, int signum, uint64_t act_va, uint64_t oldact_va) {
+    if (signum <= 0 || signum >= 65 || signum == 9 || signum == 19) return -LINUX_EINVAL;
+    if (oldact_va != 0) {
+        R3_SigAction old = image->sigactions[signum];
+        if (!r3_mem_write_u64(image, oldact_va + 0,  old.handler) ||
+            !r3_mem_write_u64(image, oldact_va + 8,  old.flags) ||
+            !r3_mem_write_u64(image, oldact_va + 16, old.restorer) ||
+            !r3_mem_write_u64(image, oldact_va + 24, old.mask)) {
+            return -EFAULT;
+        }
+    }
+    if (act_va != 0) {
+        R3_SigAction act = {0, 0, 0, 0};
+        if (!r3_mem_read_u64(image, act_va + 0,  &act.handler) ||
+            !r3_mem_read_u64(image, act_va + 8,  &act.flags) ||
+            !r3_mem_read_u64(image, act_va + 16, &act.restorer) ||
+            !r3_mem_read_u64(image, act_va + 24, &act.mask)) {
+            return -EFAULT;
+        }
+        image->sigactions[signum] = act;
+#ifndef _WIN32
+        int hsig = r3_translate_linux_signal(signum);
+        if (hsig > 0 && hsig < 65 &&
+            (signum == 1 || signum == 2 || signum == 3 || signum == 10 ||
+             signum == 12 || signum == 13 || signum == 14 || signum == 15 ||
+             signum == 17 || signum == 20 || signum == 28)) {
+            g_sig_image = image;
+            g_host_to_linux_sig[hsig] = signum;
+            struct sigaction sa;
+            memset(&sa, 0, sizeof(sa));
+            if (act.handler == 0) sa.sa_handler = SIG_DFL;
+            else if (act.handler == 1) sa.sa_handler = SIG_IGN;
+            else sa.sa_handler = r3_host_signal_trampoline;
+            sa.sa_flags = SA_RESTART;
+            (void)sigaction(hsig, &sa, NULL);
+        }
+#endif
+    }
+    return 0;
+}
+

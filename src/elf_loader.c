@@ -102,9 +102,117 @@ static int add_segment(R3_GuestImage *image,
     return rc;
 }
 
+static int munmap_unlocked(R3_GuestImage *image, uint64_t start, uint64_t end) {
+    size_t out_i = 0;
+    for (size_t i = 0; i < image->segment_count; i++) {
+        R3_Segment seg = image->segments[i];
+        uint64_t seg_end = seg.vaddr + seg.size;
+        if (seg_end <= start || seg.vaddr >= end) {
+            image->segments[out_i++] = seg;
+            continue;
+        }
+        if (seg.vaddr >= start && seg_end <= end) {
+            free(seg.host_mem);
+            continue;
+        }
+        if (seg.vaddr < start && seg_end > end) {
+            /* Split middle: keep [seg.vaddr, start) and add [end, seg_end) */
+            uint64_t tail_sz = seg_end - end;
+            uint8_t *tail_mem = malloc((size_t)tail_sz);
+            if (tail_mem) {
+                memcpy(tail_mem, seg.host_mem + (end - seg.vaddr), (size_t)tail_sz);
+                seg.size = start - seg.vaddr;
+                image->segments[out_i++] = seg;
+                if (image->segment_count == image->segment_capacity) {
+                    size_t new_cap = image->segment_capacity == 0 ? 32 : image->segment_capacity * 2;
+                    R3_Segment *grown = realloc(image->segments, new_cap * sizeof(R3_Segment));
+                    if (grown) {
+                        image->segments = grown;
+                        image->segment_capacity = new_cap;
+                    }
+                }
+                if (image->segment_count < image->segment_capacity) {
+                    image->segments[image->segment_count++] = (R3_Segment){
+                        .vaddr = end, .size = tail_sz, .flags = seg.flags, .host_mem = tail_mem
+                    };
+                } else {
+                    free(tail_mem);
+                }
+            } else {
+                seg.size = start - seg.vaddr;
+                image->segments[out_i++] = seg;
+            }
+            continue;
+        }
+        if (seg.vaddr < start) {
+            seg.size = start - seg.vaddr;
+            image->segments[out_i++] = seg;
+        } else {
+            uint64_t trim = end - seg.vaddr;
+            uint64_t rem = seg_end - end;
+            memmove(seg.host_mem, seg.host_mem + trim, (size_t)rem);
+            seg.vaddr = end;
+            seg.size = rem;
+            image->segments[out_i++] = seg;
+        }
+    }
+    image->segment_count = out_i;
+    atomic_fetch_add(&image->jit_epoch, 1);
+    return 0;
+}
+
 int r3_mem_map_anon(R3_GuestImage *image, uint64_t vaddr, size_t size, uint32_t flags) {
+    if (!image) return -EINVAL;
+    if (image->is_32bit) vaddr &= 0xFFFFFFFFULL;
     uint64_t aligned_sz = align_up((uint64_t)size, R3_PAGE_SIZE);
-    return add_segment(image, vaddr, aligned_sz, flags, NULL);
+    if (image->lock_initialized) pthread_rwlock_wrlock(&image->mem_lock);
+    munmap_unlocked(image, vaddr, vaddr + aligned_sz);
+    int rc = add_segment_unlocked(image, vaddr, aligned_sz, flags, NULL);
+    if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
+    return rc;
+}
+
+int r3_mem_munmap(R3_GuestImage *image, uint64_t vaddr, size_t size) {
+    if (!image || size == 0) return -EINVAL;
+    if (image->is_32bit) vaddr &= 0xFFFFFFFFULL;
+    uint64_t start = align_down(vaddr, R3_PAGE_SIZE);
+    uint64_t end = align_up(vaddr + (uint64_t)size, R3_PAGE_SIZE);
+    if (end <= start) return -EINVAL;
+    if (image->lock_initialized) pthread_rwlock_wrlock(&image->mem_lock);
+    int rc = munmap_unlocked(image, start, end);
+    if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
+    return rc;
+}
+
+int r3_mem_mprotect(R3_GuestImage *image, uint64_t vaddr, size_t size, uint32_t flags) {
+    if (!image || size == 0) return -EINVAL;
+    if (image->is_32bit) vaddr &= 0xFFFFFFFFULL;
+    uint64_t start = align_down(vaddr, R3_PAGE_SIZE);
+    uint64_t end = align_up(vaddr + (uint64_t)size, R3_PAGE_SIZE);
+    if (end <= start) return -EINVAL;
+
+    if (image->lock_initialized) pthread_rwlock_wrlock(&image->mem_lock);
+    size_t orig_count = image->segment_count;
+    for (size_t i = 0; i < orig_count; i++) {
+        R3_Segment *seg = &image->segments[i];
+        uint64_t seg_end = seg->vaddr + seg->size;
+        if (seg_end <= start || seg->vaddr >= end) continue;
+        if (seg->vaddr >= start && seg_end <= end) {
+            seg->flags = flags;
+        } else {
+            /* Partial overlap: split out the covered subrange with the new flags */
+            uint64_t cov_s = seg->vaddr > start ? seg->vaddr : start;
+            uint64_t cov_e = seg_end < end ? seg_end : end;
+            uint64_t cov_sz = cov_e - cov_s;
+            uint8_t *cov_mem = NULL;
+            if (add_segment_unlocked(image, cov_s, cov_sz, flags, &cov_mem) == 0 && cov_mem) {
+                memcpy(cov_mem, image->segments[i].host_mem + (cov_s - image->segments[i].vaddr), (size_t)cov_sz);
+            }
+        }
+    }
+    atomic_fetch_add(&image->jit_epoch, 1);
+    if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
+    return 0;
 }
 
 uint64_t r3_mem_alloc_anon(R3_GuestImage *image, size_t size, uint32_t flags) {
@@ -132,7 +240,10 @@ uint8_t *r3_mem_translate(R3_GuestImage *image, uint64_t vaddr, size_t len, bool
         R3_Segment *seg = &image->segments[idx - 1];
         uint64_t seg_end = seg->vaddr + seg->size;
         if (vaddr >= seg->vaddr && vaddr + len <= seg_end) {
-            if (!write_access || (seg->flags & PF_W)) {
+            bool allowed = write_access
+                ? ((seg->flags & PF_W) != 0)
+                : ((seg->flags & (PF_R | PF_X)) != 0);
+            if (allowed) {
                 result = seg->host_mem + (vaddr - seg->vaddr);
             }
             break;
@@ -169,7 +280,7 @@ bool r3_mem_read(R3_GuestImage *image, uint64_t vaddr, void *dst, size_t len) {
                 break;
             }
         }
-        if (!hit) {
+        if (!hit || !(hit->flags & (PF_R | PF_X))) {
             if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
             return false;
         }
@@ -198,11 +309,24 @@ bool r3_mem_write(R3_GuestImage *image, uint64_t vaddr, const void *src, size_t 
     if (len == 0) return true;
     if (image->is_32bit) vaddr &= 0xFFFFFFFFULL;
 
-    uint8_t *fast = r3_mem_translate(image, vaddr, len, true);
-    if (fast) {
-        memcpy(fast, src, len);
-        return true;
+    if (image->lock_initialized) pthread_rwlock_rdlock(&image->mem_lock);
+    bool wrote_exec = false;
+    for (size_t idx = image->segment_count; idx > 0; idx--) {
+        R3_Segment *seg = &image->segments[idx - 1];
+        uint64_t seg_end = seg->vaddr + seg->size;
+        if (vaddr >= seg->vaddr && vaddr + len <= seg_end) {
+            if (seg->flags & PF_W) {
+                memcpy(seg->host_mem + (vaddr - seg->vaddr), src, len);
+                if (seg->flags & PF_X) wrote_exec = true;
+                if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
+                if (wrote_exec) atomic_fetch_add(&image->jit_epoch, 1);
+                return true;
+            }
+            if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
+            return false;
+        }
     }
+    if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
 
     const uint8_t *in = (const uint8_t *)src;
     size_t rem = len;
@@ -230,6 +354,7 @@ bool r3_mem_write(R3_GuestImage *image, uint64_t vaddr, const void *src, size_t 
                 chunk = (size_t)(seg->vaddr - cur);
             }
         }
+        if (hit->flags & PF_X) atomic_fetch_add(&image->jit_epoch, 1);
         memcpy(hit->host_mem + (cur - hit->vaddr), in, chunk);
         in += chunk;
         cur += chunk;
