@@ -1,12 +1,14 @@
 #include "jit_arm64.h"
 
+#ifndef _WIN32
 #include <libkern/OSCacheControl.h>
+#include <sys/mman.h>
+#endif
 #include <pthread.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 
 #if defined(__aarch64__) && defined(__APPLE__)
 #define R3_HAS_ARM64_JIT 1
@@ -23,6 +25,7 @@ static inline uint32_t jit_hash(uint64_t rip) {
     return (uint32_t)(rip & (R3_JIT_TABLE_SIZE - 1));
 }
 
+#if R3_HAS_ARM64_JIT
 static inline size_t emit_u32(R3_JitContext *jit, uint32_t insn) {
     size_t off = jit->code_used;
     if (jit->code_used + 4 <= jit->code_cap) {
@@ -471,6 +474,7 @@ static bool emit_alu_op(R3_JitContext *jit, unsigned alu_op, bool is64, bool wri
     }
     return true;
 }
+#endif /* R3_HAS_ARM64_JIT */
 
 int r3_jit_init(R3_JitContext *jit, size_t cache_bytes) {
     if (!jit) return -1;

@@ -6,7 +6,28 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#define getuid()  1000
+#define geteuid() 1000
+#define getgid()  1000
+#define getegid() 1000
+static void r3_win_rand_buf(void *buf, size_t len) {
+    uint8_t *p = (uint8_t *)buf;
+    LARGE_INTEGER li;
+    QueryPerformanceCounter(&li);
+    uint64_t seed = (uint64_t)li.QuadPart ^ (uint64_t)GetCurrentProcessId();
+    for (size_t i = 0; i < len; i++) {
+        seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        p[i] = (uint8_t)(seed >> 32);
+    }
+}
+#define arc4random_buf(b, l) r3_win_rand_buf((b), (l))
+#define realpath(p, r) _fullpath((r), (p), PATH_MAX)
+#endif
 
 #define R3_PAGE_SIZE     4096ULL
 #define R3_PIE_BASE64    0x400000ULL
@@ -487,9 +508,14 @@ static bool find_sysroot_in_dir(const char *dir, const char *interp_rel,
     while ((ent = readdir(d)) != NULL) {
         if (ent->d_name[0] == '.') continue;
         if (strcmp(ent->d_name, "Library") == 0 || strcmp(ent->d_name, "Applications") == 0) continue;
-        if (ent->d_type != DT_DIR && ent->d_type != DT_UNKNOWN) continue;
         char sub[1024];
         snprintf(sub, sizeof(sub), "%s/%s", dir, ent->d_name);
+#ifdef _WIN32
+        struct stat st;
+        if (stat(sub, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+#else
+        if (ent->d_type != DT_DIR && ent->d_type != DT_UNKNOWN) continue;
+#endif
         if (find_sysroot_in_dir(sub, interp_rel, out_sysroot, out_sz, depth + 1)) {
             closedir(d);
             return true;

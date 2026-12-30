@@ -12,34 +12,135 @@ int64_t r3_cocoa_gui_dispatch(R3_GuestImage *image,
 
 #include <dirent.h>
 #include <errno.h>
-#include <CoreFoundation/CoreFoundation.h>
-#include <IOKit/ps/IOPSKeys.h>
-#include <IOKit/ps/IOPowerSources.h>
 #include <fcntl.h>
-#include <mach-o/dyld.h>
-#include <mach/mach.h>
-#include <poll.h>
-#include <spawn.h>
-#include <sys/mount.h>
-
-extern char **environ;
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <io.h>
+#include <process.h>
+#include <direct.h>
+
+typedef unsigned int uid_t;
+typedef unsigned int gid_t;
+typedef unsigned long nfds_t;
+#define getuid()  1000
+#define geteuid() 1000
+#define getgid()  1000
+#define getegid() 1000
+#define getppid() 0
+#define getgroups(n, l) 0
+#define lstat(p, s) stat((p), (s))
+#define pipe(fds) _pipe((fds), 65536, _O_BINARY)
+#define mkdir(p, m) _mkdir(p)
+#define SIGCHLD 17
+#define O_DIRECTORY 0
+#define O_NONBLOCK 0
+#define O_NOFOLLOW 0
+#define O_CLOEXEC 0
+#define F_GETFL 3
+#define F_SETFL 4
+#define F_GETFD 1
+#define F_SETFD 2
+#define F_DUPFD 0
+#define F_DUPFD_CLOEXEC 1030
+#define FD_CLOEXEC 1
+#define F_GETPATH 50
+#define TIOCGWINSZ 0x40087468
+struct winsize { unsigned short ws_row, ws_col, ws_xpixel, ws_ypixel; };
+struct iovec { void *iov_base; size_t iov_len; };
+struct msghdr { void *msg_name; socklen_t msg_namelen; struct iovec *msg_iov; size_t msg_iovlen; void *msg_control; size_t msg_controllen; int msg_flags; };
+struct sockaddr_un { unsigned short sun_family; char sun_path[108]; };
+#define AF_UNIX 1
+#define MSG_DONTWAIT 0
+static inline int fcntl(int fd, int cmd, ...) { (void)fd; (void)cmd; return -1; }
+static inline int r3_win_poll(void *fds, unsigned long nfds, int timeout) {
+    return WSAPoll((WSAPOLLFD *)fds, (ULONG)nfds, timeout);
+}
+#define poll(f, n, t) r3_win_poll((f), (n), (t))
+static inline int readlink(const char *p, char *b, size_t n) { (void)p; (void)b; (void)n; errno = EINVAL; return -1; }
+static inline pid_t fork(void) { errno = ENOSYS; return -1; }
+static inline pid_t waitpid(pid_t pid, int *st, int opts) {
+    (void)opts;
+    HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION, FALSE, (DWORD)pid);
+    if (!h) { errno = ECHILD; return -1; }
+    WaitForSingleObject(h, INFINITE);
+    DWORD code = 0;
+    GetExitCodeProcess(h, &code);
+    CloseHandle(h);
+    if (st) *st = (int)(code << 8);
+    return pid;
+}
+static inline ssize_t pread(int fd, void *buf, size_t cnt, off_t off) {
+    off_t cur = lseek(fd, 0, SEEK_CUR);
+    if (lseek(fd, off, SEEK_SET) < 0) return -1;
+    ssize_t n = (ssize_t)read(fd, buf, (unsigned)cnt);
+    if (cur >= 0) lseek(fd, cur, SEEK_SET);
+    return n;
+}
+static inline ssize_t pwrite(int fd, const void *buf, size_t cnt, off_t off) {
+    off_t cur = lseek(fd, 0, SEEK_CUR);
+    if (lseek(fd, off, SEEK_SET) < 0) return -1;
+    ssize_t n = (ssize_t)write(fd, buf, (unsigned)cnt);
+    if (cur >= 0) lseek(fd, cur, SEEK_SET);
+    return n;
+}
+static inline void r3_win_rand_st(void *buf, size_t len) {
+    uint8_t *p = (uint8_t *)buf;
+    LARGE_INTEGER li; QueryPerformanceCounter(&li);
+    uint64_t seed = (uint64_t)li.QuadPart ^ (uint64_t)GetCurrentProcessId();
+    for (size_t i = 0; i < len; i++) {
+        seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        p[i] = (uint8_t)(seed >> 32);
+    }
+}
+#define arc4random_buf(b, l) r3_win_rand_st((b), (l))
+static inline int r3_win_clock_gettime(int clk, struct timespec *ts) {
+    if (clk == 0) {
+        FILETIME ft; GetSystemTimeAsFileTime(&ft);
+        uint64_t t = (((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime) - 116444736000000000ULL;
+        ts->tv_sec = (time_t)(t / 10000000ULL);
+        ts->tv_nsec = (long)((t % 10000000ULL) * 100ULL);
+    } else {
+        uint64_t ms = GetTickCount64();
+        ts->tv_sec = (time_t)(ms / 1000ULL);
+        ts->tv_nsec = (long)((ms % 1000ULL) * 1000000ULL);
+    }
+    return 0;
+}
+#define clock_gettime(c, t) r3_win_clock_gettime((c), (t))
+#define CLOCK_REALTIME 0
+#define CLOCK_MONOTONIC 1
+#else
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/ps/IOPSKeys.h>
+#include <IOKit/ps/IOPowerSources.h>
+#include <mach-o/dyld.h>
+#include <mach/mach.h>
+#include <poll.h>
+#include <spawn.h>
 #include <sys/event.h>
+#include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/sysctl.h>
-#include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/wait.h>
-#include <time.h>
-#include <unistd.h>
+extern char **environ;
+#endif
 
 /* Linux errno constants where Darwin differs */
 #define LINUX_ESRCH          3
@@ -364,8 +465,12 @@ struct __attribute__((packed)) linux_epoll_event {
 };
 
 static int64_t sys_epoll_create(void) {
+#ifdef _WIN32
+    return 0x7000; /* virtual epoll fd */
+#else
     int kq = kqueue();
     return kq < 0 ? map_darwin_errno(errno) : (int64_t)kq;
+#endif
 }
 
 static int64_t sys_epoll_ctl(R3_GuestImage *image, int epfd, int op, int fd, uint64_t ev_addr) {
@@ -383,6 +488,33 @@ static int64_t sys_epoll_ctl(R3_GuestImage *image, int epfd, int op, int fd, uin
         }
     }
 
+#ifdef _WIN32
+    (void)real_wfd;
+    if (op == LINUX_EPOLL_CTL_DEL) {
+        for (int i = 0; i < R3_MAX_EPOLL_ENTRIES; i++) {
+            if (g_epoll_slots[i].used && g_epoll_slots[i].epfd == epfd && g_epoll_slots[i].fd == fd) {
+                g_epoll_slots[i].used = false;
+            }
+        }
+        pthread_mutex_unlock(&g_epoll_lock);
+        return 0;
+    }
+    int slot = -1;
+    for (int i = 0; i < R3_MAX_EPOLL_ENTRIES; i++) {
+        if (g_epoll_slots[i].used && g_epoll_slots[i].epfd == epfd && g_epoll_slots[i].fd == fd) { slot = i; break; }
+    }
+    if (slot < 0) {
+        for (int i = 0; i < R3_MAX_EPOLL_ENTRIES; i++) { if (!g_epoll_slots[i].used) { slot = i; break; } }
+    }
+    if (slot < 0) { pthread_mutex_unlock(&g_epoll_lock); return -ENOMEM; }
+    g_epoll_slots[slot].used = true;
+    g_epoll_slots[slot].epfd = epfd;
+    g_epoll_slots[slot].fd = fd;
+    g_epoll_slots[slot].events = lev.events;
+    g_epoll_slots[slot].data = lev.data;
+    pthread_mutex_unlock(&g_epoll_lock);
+    return 0;
+#else
     struct kevent kev[2];
     int nkev = 0;
     if (op == LINUX_EPOLL_CTL_DEL) {
@@ -430,10 +562,16 @@ static int64_t sys_epoll_ctl(R3_GuestImage *image, int epfd, int op, int fd, uin
     int rc = (nkev > 0) ? kevent(epfd, kev, nkev, NULL, 0, NULL) : 0;
     pthread_mutex_unlock(&g_epoll_lock);
     return rc < 0 ? map_darwin_errno(errno) : 0;
+#endif
 }
 
 static int64_t sys_epoll_wait(R3_GuestImage *image, int epfd, uint64_t ev_addr, int maxevents, int timeout_ms) {
     if (maxevents <= 0 || maxevents > 1024) return -LINUX_EINVAL;
+#ifdef _WIN32
+    (void)image; (void)epfd; (void)ev_addr;
+    if (timeout_ms > 0) Sleep((DWORD)timeout_ms);
+    return 0;
+#else
     struct kevent *kevs = calloc((size_t)maxevents, sizeof(struct kevent));
     if (!kevs) return -ENOMEM;
 
@@ -476,6 +614,7 @@ static int64_t sys_epoll_wait(R3_GuestImage *image, int epfd, uint64_t ev_addr, 
     pthread_mutex_unlock(&g_epoll_lock);
     free(kevs);
     return out_n;
+#endif
 }
 
 static int64_t sys_eventfd(unsigned int initval, int flags) {
@@ -586,6 +725,17 @@ static int open_virtual_proc(R3_GuestImage *image, const char *guest_path) {
     size_t len = 0;
 
     if (strcmp(guest_path, "/proc/meminfo") == 0) {
+#ifdef _WIN32
+        MEMORYSTATUSEX ms;
+        ms.dwLength = sizeof(ms);
+        GlobalMemoryStatusEx(&ms);
+        uint64_t total_kb = (uint64_t)(ms.ullTotalPhys / 1024ULL);
+        uint64_t free_kb  = (uint64_t)(ms.ullAvailPhys / 1024ULL);
+        uint64_t avail_kb = free_kb;
+        uint64_t cache_kb = 0;
+        uint64_t swap_total_kb = (uint64_t)((ms.ullTotalPageFile > ms.ullTotalPhys ? ms.ullTotalPageFile - ms.ullTotalPhys : 0) / 1024ULL);
+        uint64_t swap_free_kb  = (uint64_t)((ms.ullAvailPageFile > ms.ullAvailPhys ? ms.ullAvailPageFile - ms.ullAvailPhys : 0) / 1024ULL);
+#else
         uint64_t mem_bytes = 8ULL * 1024ULL * 1024ULL * 1024ULL;
         size_t sz = sizeof(mem_bytes);
         sysctlbyname("hw.memsize", &mem_bytes, &sz, NULL, 0);
@@ -613,6 +763,7 @@ static int open_virtual_proc(R3_GuestImage *image, const char *guest_path) {
             swap_total_kb = (uint64_t)xsw.xsu_total / 1024ULL;
             swap_free_kb  = (uint64_t)xsw.xsu_avail / 1024ULL;
         }
+#endif
         len = (size_t)snprintf(content, sizeof(content),
                                "MemTotal:       %8llu kB\n"
                                "MemFree:        %8llu kB\n"
@@ -631,14 +782,28 @@ static int open_virtual_proc(R3_GuestImage *image, const char *guest_path) {
                                (unsigned long long)swap_free_kb);
     } else if (strcmp(guest_path, "/proc/cpuinfo") == 0) {
         int ncpu = 4;
+        char brand[128] = "Rosetta3 Virtual x86";
+#ifdef _WIN32
+        SYSTEM_INFO si;
+        GetNativeSystemInfo(&si);
+        ncpu = (int)si.dwNumberOfProcessors;
+        HKEY hKey;
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE,
+                          "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                          0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+            DWORD bsz = sizeof(brand);
+            RegQueryValueExA(hKey, "ProcessorNameString", NULL, NULL, (LPBYTE)brand, &bsz);
+            RegCloseKey(hKey);
+        }
+#else
         size_t sz = sizeof(ncpu);
         sysctlbyname("hw.ncpu", &ncpu, &sz, NULL, 0);
-        if (ncpu < 1) ncpu = 1;
-        char brand[128] = "Apple Silicon";
         size_t bsz = sizeof(brand);
         if (sysctlbyname("machdep.cpu.brand_string", brand, &bsz, NULL, 0) != 0 || brand[0] == '\0') {
             snprintf(brand, sizeof(brand), "Apple Silicon");
         }
+#endif
+        if (ncpu < 1) ncpu = 1;
         for (int i = 0; i < ncpu && len + 256 < sizeof(content); i++) {
             len += (size_t)snprintf(content + len, sizeof(content) - len,
                                     "processor\t: %d\n"
@@ -680,17 +845,31 @@ static int open_virtual_proc(R3_GuestImage *image, const char *guest_path) {
         len = (size_t)snprintf(content, sizeof(content),
                                "Linux version 6.6.0-rosetta3 (rosetta3@macos) #1 SMP PREEMPT_DYNAMIC\n");
     } else if (strcmp(guest_path, "/proc/uptime") == 0) {
+        double up = 0.0;
+#ifdef _WIN32
+        up = (double)GetTickCount64() / 1000.0;
+#else
         struct timeval bt = {0, 0}, now = {0, 0};
         size_t bsz = sizeof(bt);
-        double up = 0.0;
         if (sysctlbyname("kern.boottime", &bt, &bsz, NULL, 0) == 0 && gettimeofday(&now, NULL) == 0) {
             up = (double)(now.tv_sec - bt.tv_sec) + (double)(now.tv_usec - bt.tv_usec) / 1e6;
             if (up < 0.0) up = 0.0;
         }
+#endif
         len = (size_t)snprintf(content, sizeof(content), "%.2f %.2f\n", up, up);
     } else if (strcmp(guest_path, "/proc/sys/kernel/osrelease") == 0) {
         len = (size_t)snprintf(content, sizeof(content), "6.6.0-rosetta3\n");
     } else if (strcmp(guest_path, "/proc/mounts") == 0 || strcmp(guest_path, "/etc/mtab") == 0) {
+#ifdef _WIN32
+        DWORD drives = GetLogicalDrives();
+        for (int i = 0; i < 26 && len + 128 < sizeof(content); i++) {
+            if (drives & (1U << i)) {
+                char drv[4] = { (char)('A' + i), ':', '\\', '\0' };
+                len += (size_t)snprintf(content + len, sizeof(content) - len,
+                                        "%s /%c ntfs rw 0 0\n", drv, (char)('a' + i));
+            }
+        }
+#else
         struct statfs *mnts = NULL;
         int n = getmntinfo(&mnts, MNT_NOWAIT);
         for (int i = 0; i < n && len + 256 < sizeof(content); i++) {
@@ -705,7 +884,14 @@ static int open_virtual_proc(R3_GuestImage *image, const char *guest_path) {
                                     mnts[i].f_mntfromname, mnts[i].f_mntonname,
                                     mnts[i].f_fstypename, opts);
         }
+#endif
     } else if (strcmp(guest_path, "/etc/os-release") == 0 || strcmp(guest_path, "/usr/lib/os-release") == 0) {
+#ifdef _WIN32
+        len = (size_t)snprintf(content, sizeof(content),
+                               "NAME=\"Windows (Rosetta3)\"\n"
+                               "PRETTY_NAME=\"Windows (Rosetta3)\"\n"
+                               "ID=windows\n");
+#else
         char osver[64] = "26";
         size_t osz = sizeof(osver);
         sysctlbyname("kern.osproductversion", osver, &osz, NULL, 0);
@@ -715,18 +901,38 @@ static int open_virtual_proc(R3_GuestImage *image, const char *guest_path) {
                                "ID=macos\n"
                                "VERSION_ID=\"%s\"\n",
                                osver, osver);
+#endif
     } else if (strcmp(guest_path, "/sys/devices/virtual/dmi/id/product_name") == 0) {
+#ifdef _WIN32
+        len = (size_t)snprintf(content, sizeof(content), "Windows PC\n");
+#else
         char model[128] = "Apple Silicon Mac";
         size_t msz = sizeof(model);
         sysctlbyname("hw.model", model, &msz, NULL, 0);
         len = (size_t)snprintf(content, sizeof(content), "%s\n", model);
+#endif
     } else if (strcmp(guest_path, "/sys/devices/virtual/dmi/id/sys_vendor") == 0) {
-        len = (size_t)snprintf(content, sizeof(content), "Apple Inc.\n");
+        len = (size_t)snprintf(content, sizeof(content),
+#ifdef _WIN32
+                               "PC\n"
+#else
+                               "Apple Inc.\n"
+#endif
+                               );
     } else if (strcmp(guest_path, "/sys/devices/virtual/dmi/id/product_family") == 0) {
-        len = (size_t)snprintf(content, sizeof(content), "Mac\n");
+        len = (size_t)snprintf(content, sizeof(content), "PC\n");
     } else if (strncmp(guest_path, "/sys/class/power_supply", 23) == 0) {
         int cap = -1;
         char status_str[32] = "Unknown";
+#ifdef _WIN32
+        SYSTEM_POWER_STATUS sps;
+        if (GetSystemPowerStatus(&sps) && sps.BatteryLifePercent != 255) {
+            cap = (int)sps.BatteryLifePercent;
+            if (sps.BatteryFlag & 8) snprintf(status_str, sizeof(status_str), "Charging");
+            else if (sps.ACLineStatus == 1 && cap >= 99) snprintf(status_str, sizeof(status_str), "Full");
+            else snprintf(status_str, sizeof(status_str), "Discharging");
+        }
+#else
         CFTypeRef blob = IOPSCopyPowerSourcesInfo();
         if (blob) {
             CFArrayRef list = IOPSCopyPowerSourcesList(blob);
@@ -750,6 +956,7 @@ static int open_virtual_proc(R3_GuestImage *image, const char *guest_path) {
             if (list) CFRelease(list);
             CFRelease(blob);
         }
+#endif
         if (cap < 0) return -1;
         if (strcmp(guest_path, "/sys/class/power_supply") == 0 ||
             strcmp(guest_path, "/sys/class/power_supply/") == 0) {
@@ -784,10 +991,19 @@ static int open_virtual_proc(R3_GuestImage *image, const char *guest_path) {
         return -1;
     }
 
+#ifdef _WIN32
+    char tmpl[MAX_PATH];
+    GetTempPathA(MAX_PATH, tmpl);
+    char fname[MAX_PATH];
+    GetTempFileNameA(tmpl, "r3p", 0, fname);
+    int fd = _open(fname, _O_CREAT | _O_RDWR | _O_BINARY | _O_TEMPORARY, 0600);
+    if (fd < 0) return -1;
+#else
     char tmpl[] = "/tmp/r3proc.XXXXXX";
     int fd = mkstemp(tmpl);
     if (fd < 0) return -1;
     unlink(tmpl);
+#endif
     (void)write(fd, content, len);
     lseek(fd, 0, SEEK_SET);
     return fd;
@@ -953,11 +1169,16 @@ static int64_t sys_openat(R3_GuestImage *image, int dirfd, uint64_t path_addr, i
     resolve_guest_path(image, raw_path, path, sizeof(path));
     int darwin_flags = translate_open_flags(flags);
     int fd;
+#ifdef _WIN32
+    (void)dirfd;
+    fd = open(path, darwin_flags, (mode_t)mode);
+#else
     if (dirfd == -100 /* AT_FDCWD on Linux */ || path[0] == '/') {
         fd = open(path, darwin_flags, (mode_t)mode);
     } else {
         fd = openat(dirfd, path, darwin_flags, (mode_t)mode);
     }
+#endif
     return fd < 0 ? map_darwin_errno(errno) : (int64_t)fd;
 }
 
@@ -1018,6 +1239,9 @@ static int64_t sys_mmap(R3_GuestImage *image,
 }
 
 static int64_t get_host_uptime_sec(void) {
+#ifdef _WIN32
+    return (int64_t)(GetTickCount64() / 1000ULL);
+#else
     struct timeval bt = {0, 0}, now = {0, 0};
     size_t bsz = sizeof(bt);
     if (sysctlbyname("kern.boottime", &bt, &bsz, NULL, 0) == 0 && gettimeofday(&now, NULL) == 0) {
@@ -1027,11 +1251,17 @@ static int64_t get_host_uptime_sec(void) {
     struct timespec ts = {0, 0};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec;
+#endif
 }
 
 static int64_t sys_clock_gettime_generic(R3_GuestImage *image, uint64_t clk_id, uint64_t ts_addr, bool time32) {
     struct timespec ts = {0, 0};
     if (clk_id == 7 /* LINUX_CLOCK_BOOTTIME */) {
+#ifdef _WIN32
+        uint64_t ms = GetTickCount64();
+        ts.tv_sec = (time_t)(ms / 1000ULL);
+        ts.tv_nsec = (long)((ms % 1000ULL) * 1000000ULL);
+#else
         struct timeval bt = {0, 0}, now = {0, 0};
         size_t bsz = sizeof(bt);
         if (sysctlbyname("kern.boottime", &bt, &bsz, NULL, 0) == 0 && gettimeofday(&now, NULL) == 0) {
@@ -1044,6 +1274,7 @@ static int64_t sys_clock_gettime_generic(R3_GuestImage *image, uint64_t clk_id, 
         } else {
             clock_gettime(CLOCK_MONOTONIC, &ts);
         }
+#endif
     } else {
         clockid_t darwin_clk = CLOCK_REALTIME;
         if (clk_id == 1 || clk_id == 4 || clk_id == 6) {
@@ -1157,6 +1388,13 @@ static void fill_linux_stat64_x86_64(struct linux_stat_x86_64 *dst, const struct
     dst->st_gid = (uint32_t)src->st_gid;
     dst->st_rdev = (uint64_t)src->st_rdev;
     dst->st_size = (int64_t)src->st_size;
+#ifdef _WIN32
+    dst->st_blksize = 4096;
+    dst->st_blocks = ((int64_t)src->st_size + 511) / 512;
+    dst->st_atime_sec = (int64_t)src->st_atime;
+    dst->st_mtime_sec = (int64_t)src->st_mtime;
+    dst->st_ctime_sec = (int64_t)src->st_ctime;
+#else
     dst->st_blksize = (int64_t)src->st_blksize;
     dst->st_blocks = (int64_t)src->st_blocks;
     dst->st_atime_sec = (int64_t)src->st_atimespec.tv_sec;
@@ -1165,6 +1403,7 @@ static void fill_linux_stat64_x86_64(struct linux_stat_x86_64 *dst, const struct
     dst->st_mtime_nsec = (int64_t)src->st_mtimespec.tv_nsec;
     dst->st_ctime_sec = (int64_t)src->st_ctimespec.tv_sec;
     dst->st_ctime_nsec = (int64_t)src->st_ctimespec.tv_nsec;
+#endif
 }
 
 static void fill_linux_stat64_i386(struct linux_stat64_i386 *dst, const struct stat *src) {
@@ -1177,6 +1416,13 @@ static void fill_linux_stat64_i386(struct linux_stat64_i386 *dst, const struct s
     dst->st_gid = (uint32_t)src->st_gid;
     dst->st_rdev = (uint64_t)src->st_rdev;
     dst->st_size = (int64_t)src->st_size;
+#ifdef _WIN32
+    dst->st_blksize = 4096;
+    dst->st_blocks = (uint64_t)(((int64_t)src->st_size + 511) / 512);
+    dst->st_atime_sec = (uint32_t)src->st_atime;
+    dst->st_mtime_sec = (uint32_t)src->st_mtime;
+    dst->st_ctime_sec = (uint32_t)src->st_ctime;
+#else
     dst->st_blksize = (uint32_t)src->st_blksize;
     dst->st_blocks = (uint64_t)src->st_blocks;
     dst->st_atime_sec = (uint32_t)src->st_atimespec.tv_sec;
@@ -1185,6 +1431,7 @@ static void fill_linux_stat64_i386(struct linux_stat64_i386 *dst, const struct s
     dst->st_mtime_nsec = (uint32_t)src->st_mtimespec.tv_nsec;
     dst->st_ctime_sec = (uint32_t)src->st_ctimespec.tv_sec;
     dst->st_ctime_nsec = (uint32_t)src->st_ctimespec.tv_nsec;
+#endif
     dst->st_ino = (uint64_t)src->st_ino;
 }
 
@@ -1199,25 +1446,36 @@ static int64_t sys_statx(R3_GuestImage *image, int dirfd, uint64_t path_va, int 
     } else {
         char path[1024];
         resolve_guest_path(image, raw_path, path, sizeof(path));
+#ifdef _WIN32
+        rc = stat(path, &st);
+#else
         int dflags = (flags & 0x100 /* AT_SYMLINK_NOFOLLOW */) ? AT_SYMLINK_NOFOLLOW : 0;
         if (dirfd == -100 || path[0] == '/') {
             rc = (dflags & AT_SYMLINK_NOFOLLOW) ? lstat(path, &st) : stat(path, &st);
         } else {
             rc = fstatat(dirfd, path, &st, dflags);
         }
+#endif
     }
     if (rc != 0) return map_darwin_errno(errno);
 
     struct linux_statx sx;
     memset(&sx, 0, sizeof(sx));
     sx.stx_mask = 0x07ffU; /* STATX_BASIC_STATS */
-    sx.stx_blksize = (uint32_t)st.st_blksize;
     sx.stx_nlink = (uint32_t)st.st_nlink;
     sx.stx_uid = (uint32_t)st.st_uid;
     sx.stx_gid = (uint32_t)st.st_gid;
     sx.stx_mode = (uint16_t)st.st_mode;
     sx.stx_ino = (uint64_t)st.st_ino;
     sx.stx_size = (uint64_t)st.st_size;
+#ifdef _WIN32
+    sx.stx_blksize = 4096;
+    sx.stx_blocks = (uint64_t)(((int64_t)st.st_size + 511) / 512);
+    sx.stx_atime.tv_sec = st.st_atime;
+    sx.stx_mtime.tv_sec = st.st_mtime;
+    sx.stx_ctime.tv_sec = st.st_ctime;
+#else
+    sx.stx_blksize = (uint32_t)st.st_blksize;
     sx.stx_blocks = (uint64_t)st.st_blocks;
     sx.stx_atime.tv_sec = st.st_atimespec.tv_sec;
     sx.stx_atime.tv_nsec = (uint32_t)st.st_atimespec.tv_nsec;
@@ -1225,6 +1483,7 @@ static int64_t sys_statx(R3_GuestImage *image, int dirfd, uint64_t path_va, int 
     sx.stx_mtime.tv_nsec = (uint32_t)st.st_mtimespec.tv_nsec;
     sx.stx_ctime.tv_sec = st.st_ctimespec.tv_sec;
     sx.stx_ctime.tv_nsec = (uint32_t)st.st_ctimespec.tv_nsec;
+#endif
     sx.stx_dev_major = (uint32_t)((st.st_dev >> 24) & 0xff);
     sx.stx_dev_minor = (uint32_t)(st.st_dev & 0xffffff);
     return r3_mem_write(image, buf_va, &sx, sizeof(sx)) ? 0 : -EFAULT;
@@ -1274,6 +1533,17 @@ static R3_DirState *r3_dir_get_locked(int fd) {
         if (!g_dir_states[i].dir) { slot = i; break; }
     }
     if (slot < 0) return NULL;
+#ifdef _WIN32
+    HANDLE h = (HANDLE)_get_osfhandle(fd);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    char dir_path[MAX_PATH + 8];
+    DWORD plen = GetFinalPathNameByHandleA(h, dir_path, sizeof(dir_path) - 1, FILE_NAME_NORMALIZED);
+    if (plen == 0 || plen >= sizeof(dir_path)) return NULL;
+    const char *use_p = dir_path;
+    if (strncmp(use_p, "\\\\?\\", 4) == 0) use_p += 4;
+    DIR *dir = opendir(use_p);
+    if (!dir) return NULL;
+#else
     int dup_fd = dup(fd);
     if (dup_fd < 0) return NULL;
     DIR *dir = fdopendir(dup_fd);
@@ -1281,6 +1551,7 @@ static R3_DirState *r3_dir_get_locked(int fd) {
         close(dup_fd);
         return NULL;
     }
+#endif
     g_dir_states[slot].fd = fd;
     g_dir_states[slot].dir = dir;
     g_dir_states[slot].eof = false;
@@ -1318,7 +1589,11 @@ static int64_t sys_getdents64(R3_GuestImage *image, int fd, uint64_t dirp_addr, 
         uint64_t ino = (uint64_t)ent->d_ino;
         int64_t off = (int64_t)(written + reclen);
         uint16_t rl = (uint16_t)reclen;
+#ifdef _WIN32
+        uint8_t dtype = 0; /* DT_UNKNOWN */
+#else
         uint8_t dtype = (uint8_t)ent->d_type;
+#endif
         memcpy(rec + 0, &ino, 8);
         memcpy(rec + 8, &off, 8);
         memcpy(rec + 16, &rl, 2);
@@ -1354,8 +1629,16 @@ static int64_t sys_uname(R3_GuestImage *image, uint64_t buf_addr, const char *ma
 
 static int64_t sys_sysinfo(R3_GuestImage *image, uint64_t info_va, bool is32) {
     uint64_t mem_bytes = 8ULL * 1024ULL * 1024ULL * 1024ULL;
+#ifdef _WIN32
+    MEMORYSTATUSEX mst;
+    mst.dwLength = sizeof(mst);
+    if (GlobalMemoryStatusEx(&mst)) {
+        mem_bytes = (uint64_t)mst.ullTotalPhys;
+    }
+#else
     size_t sz = sizeof(mem_bytes);
     sysctlbyname("hw.memsize", &mem_bytes, &sz, NULL, 0);
+#endif
     if (is32) {
         struct __attribute__((packed)) {
             int32_t  uptime;
@@ -1419,6 +1702,9 @@ static int64_t sys_prlimit64(R3_GuestImage *image, int resource, uint64_t new_va
             cur = 8ULL * 1024ULL * 1024ULL;
             max = 64ULL * 1024ULL * 1024ULL;
         } else if (resource == 7 /* RLIMIT_NOFILE */) {
+#ifdef _WIN32
+            cur = 4096; max = 4096;
+#else
             struct rlimit rl;
             if (getrlimit(RLIMIT_NOFILE, &rl) == 0) {
                 cur = rl.rlim_cur;
@@ -1426,6 +1712,7 @@ static int64_t sys_prlimit64(R3_GuestImage *image, int resource, uint64_t new_va
             } else {
                 cur = 4096; max = 4096;
             }
+#endif
         }
         if (!r3_mem_write_u64(image, old_va, cur) ||
             !r3_mem_write_u64(image, old_va + 8, max)) {
@@ -1502,10 +1789,15 @@ static void find_rosetta3_bin(char *out, size_t out_sz) {
         snprintf(out, out_sz, "%s", env);
         return;
     }
+#ifdef _WIN32
+    DWORD len = GetModuleFileNameA(NULL, out, (DWORD)out_sz);
+    if (len > 0 && len < out_sz) return;
+#else
     uint32_t sz = (uint32_t)out_sz;
     if (_NSGetExecutablePath(out, &sz) == 0 && access(out, X_OK) == 0) {
         return;
     }
+#endif
     snprintf(out, out_sz, "rosetta3");
 }
 
@@ -1572,9 +1864,55 @@ static int64_t sys_execve(R3_GuestImage *image,
         }
     }
 
+    R3_X86_64_CPU *cpu = ctx->cpu;
+#ifdef _WIN32
+    int saved_fds[3] = {-1, -1, -1};
+    if (cpu && cpu->vfork_state) {
+        for (int s = 0; s < 3; s++) saved_fds[s] = _dup(s);
+        for (size_t i = 0; i < cpu->vfork_state->fd_op_count; i++) {
+            R3_VforkFdOp *op = &cpu->vfork_state->fd_ops[i];
+            if (op->kind == R3_VFORK_FD_CLOSE && op->fd1 >= 0) {
+                _close(op->fd1);
+            } else if (op->kind == R3_VFORK_FD_DUP2) {
+                _dup2(op->fd1, op->fd2);
+            }
+        }
+    }
+    char *const *use_env = (envp_va != 0) ? (char *const *)guest_envp : (char *const *)_environ;
+    intptr_t proc_h = (strchr(spawn_path, '/') != NULL || strchr(spawn_path, '\\') != NULL)
+        ? _spawnve(_P_NOWAIT, spawn_path, (const char *const *)spawn_argv, (const char *const *)use_env)
+        : _spawnvpe(_P_NOWAIT, spawn_path, (const char *const *)spawn_argv, (const char *const *)use_env);
+    for (int s = 0; s < 3; s++) {
+        if (saved_fds[s] >= 0) {
+            _dup2(saved_fds[s], s);
+            _close(saved_fds[s]);
+        }
+    }
+    for (int i = 0; i < argc; i++) free(guest_argv[i]);
+    for (int i = 0; i < envc; i++) free(guest_envp[i]);
+    if (proc_h == -1) return map_darwin_errno(errno);
+
+    DWORD win_pid = GetProcessId((HANDLE)proc_h);
+    if (cpu && cpu->is_vfork && cpu->vfork_state) {
+        cpu->vfork_state->spawned_pid = (int)win_pid;
+        CloseHandle((HANDLE)proc_h);
+        ctx->exited = true;
+        ctx->exit_code = 0;
+        return 0;
+    }
+    WaitForSingleObject((HANDLE)proc_h, INFINITE);
+    DWORD exit_dw = 0;
+    GetExitCodeProcess((HANDLE)proc_h, &exit_dw);
+    CloseHandle((HANDLE)proc_h);
+    ctx->exited = true;
+    ctx->exit_group = true;
+    ctx->exit_code = (int)exit_dw;
+    atomic_store(&image->process_exit_code, ctx->exit_code);
+    atomic_store(&image->process_exited, true);
+    return 0;
+#else
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
-    R3_X86_64_CPU *cpu = ctx->cpu;
     if (cpu && cpu->vfork_state) {
         /* Track fds opened/closed by earlier ops in this vfork child so stray/duplicate
          * close(fd) calls don't cause macOS posix_spawn() to fail with EBADF. */
@@ -1627,6 +1965,7 @@ static int64_t sys_execve(R3_GuestImage *image,
     atomic_store(&image->process_exit_code, ctx->exit_code);
     atomic_store(&image->process_exited, true);
     return 0;
+#endif
 }
 
 static int64_t sys_clone_common(R3_GuestImage *image,
@@ -2176,17 +2515,6 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
         case 110: ret = (int64_t)getppid(); break;
         case 137: /* statfs */
         case 138: /* fstatfs */ {
-            struct statfs sfs;
-            int rc = -1;
-            if (ctx->number == 137) {
-                char raw[1024], path[1024];
-                if (!copy_guest_cstr(image, ctx->args[0], raw, sizeof(raw))) { ret = -EFAULT; break; }
-                resolve_guest_path(image, raw, path, sizeof(path));
-                rc = statfs(path, &sfs);
-            } else {
-                rc = fstatfs((int)ctx->args[0], &sfs);
-            }
-            if (rc != 0) { ret = map_darwin_errno(errno); break; }
             struct {
                 int64_t  f_type;
                 int64_t  f_bsize;
@@ -2202,6 +2530,40 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
                 int64_t  f_spare[4];
             } lsfs;
             memset(&lsfs, 0, sizeof(lsfs));
+#ifdef _WIN32
+            ULARGE_INTEGER free_avail, total_bytes, total_free;
+            const char *qpath = NULL;
+            char raw[1024], path[1024];
+            if (ctx->number == 137) {
+                if (!copy_guest_cstr(image, ctx->args[0], raw, sizeof(raw))) { ret = -EFAULT; break; }
+                resolve_guest_path(image, raw, path, sizeof(path));
+                qpath = path;
+            }
+            if (!GetDiskFreeSpaceExA(qpath, &free_avail, &total_bytes, &total_free)) {
+                ret = -ENOENT;
+                break;
+            }
+            lsfs.f_type    = 0xEF53;
+            lsfs.f_bsize   = 4096;
+            lsfs.f_blocks  = total_bytes.QuadPart / 4096ULL;
+            lsfs.f_bfree   = total_free.QuadPart / 4096ULL;
+            lsfs.f_bavail  = free_avail.QuadPart / 4096ULL;
+            lsfs.f_files   = 1000000ULL;
+            lsfs.f_ffree   = 500000ULL;
+            lsfs.f_namelen = 255;
+            lsfs.f_frsize  = 4096;
+#else
+            struct statfs sfs;
+            int rc = -1;
+            if (ctx->number == 137) {
+                char raw[1024], path[1024];
+                if (!copy_guest_cstr(image, ctx->args[0], raw, sizeof(raw))) { ret = -EFAULT; break; }
+                resolve_guest_path(image, raw, path, sizeof(path));
+                rc = statfs(path, &sfs);
+            } else {
+                rc = fstatfs((int)ctx->args[0], &sfs);
+            }
+            if (rc != 0) { ret = map_darwin_errno(errno); break; }
             lsfs.f_type    = 0xEF53; /* ext4/APFS generic positive fs magic */
             lsfs.f_bsize   = (int64_t)sfs.f_bsize;
             lsfs.f_blocks  = sfs.f_blocks;
@@ -2211,6 +2573,7 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             lsfs.f_ffree   = sfs.f_ffree;
             lsfs.f_namelen = 255;
             lsfs.f_frsize  = (int64_t)sfs.f_bsize;
+#endif
             ret = r3_mem_write(image, ctx->args[1], &lsfs, sizeof(lsfs)) ? 0 : -EFAULT;
             break;
         }
@@ -2253,8 +2616,14 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             break;
         case 204: /* sched_getaffinity */ {
             int ncpu = 4;
+#ifdef _WIN32
+            SYSTEM_INFO wsinf;
+            GetSystemInfo(&wsinf);
+            ncpu = (int)wsinf.dwNumberOfProcessors;
+#else
             size_t sz = sizeof(ncpu);
             sysctlbyname("hw.ncpu", &ncpu, &sz, NULL, 0);
+#endif
             if (ncpu < 1) ncpu = 1;
             if (ncpu > 64) ncpu = 64;
             uint64_t mask = (ncpu == 64) ? ~0ULL : ((1ULL << ncpu) - 1ULL);
@@ -2298,10 +2667,14 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             } else {
                 char path[1024];
                 resolve_guest_path(image, raw_path, path, sizeof(path));
+#ifdef _WIN32
+                rc = stat(path, &st);
+#else
                 int dflags = (flags & 0x100 /* AT_SYMLINK_NOFOLLOW */) ? AT_SYMLINK_NOFOLLOW : 0;
                 rc = (dirfd == -100 || path[0] == '/')
                     ? ((dflags & AT_SYMLINK_NOFOLLOW) ? lstat(path, &st) : stat(path, &st))
                     : fstatat(dirfd, path, &st, dflags);
+#endif
             }
             if (rc != 0) { ret = map_darwin_errno(errno); break; }
             struct linux_stat_x86_64 lst;
@@ -2315,9 +2688,14 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             if (!copy_guest_cstr(image, ctx->args[1], raw_path, sizeof(raw_path))) { ret = -EFAULT; break; }
             resolve_guest_path(image, raw_path, path, sizeof(path));
             int dirfd = (int)ctx->args[0];
+#ifdef _WIN32
+            (void)dirfd;
+            int rc = access(path, (int)ctx->args[2]);
+#else
             int rc = (dirfd == -100 || path[0] == '/')
                 ? access(path, (int)ctx->args[2])
                 : faccessat(dirfd, path, (int)ctx->args[2], 0);
+#endif
             ret = rc < 0 ? map_darwin_errno(errno) : 0;
             break;
         }
@@ -2458,7 +2836,7 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             uint8_t *buf = r3_mem_translate(image, ctx->args[1], (size_t)ctx->args[2], false);
             if (!buf && ctx->args[2] > 0) { ret = -EFAULT; break; }
             int dmsg_flags = (ctx->args[3] & 0x40) ? MSG_DONTWAIT : 0;
-            ssize_t n = send(fd, buf, (size_t)ctx->args[2], dmsg_flags);
+            ssize_t n = send(fd, (const char *)buf, (size_t)ctx->args[2], dmsg_flags);
             ret = n < 0 ? map_darwin_errno(errno) : (int64_t)n;
             break;
         }
@@ -2467,7 +2845,7 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             uint8_t *buf = r3_mem_translate(image, ctx->args[1], (size_t)ctx->args[2], true);
             if (!buf && ctx->args[2] > 0) { ret = -EFAULT; break; }
             int dmsg_flags = (ctx->args[3] & 0x40) ? MSG_DONTWAIT : 0;
-            ssize_t n = recv(fd, buf, (size_t)ctx->args[2], dmsg_flags);
+            ssize_t n = recv(fd, (char *)buf, (size_t)ctx->args[2], dmsg_flags);
             ret = n < 0 ? map_darwin_errno(errno) : (int64_t)n;
             break;
         }
@@ -2500,14 +2878,30 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
                 hiov[i].iov_len = (size_t)len;
             }
             if (!ok) { free(hiov); ret = -EFAULT; break; }
+            int dmsg_flags = (ctx->args[2] & 0x40 /* Linux MSG_DONTWAIT */) ? MSG_DONTWAIT : 0;
+#ifdef _WIN32
+            ssize_t n = 0;
+            for (uint64_t i = 0; i < iovlen; i++) {
+                if (hiov[i].iov_len == 0) continue;
+                int r = (ctx->number == 46)
+                    ? send(fd, (const char *)hiov[i].iov_base, (int)hiov[i].iov_len, dmsg_flags)
+                    : recv(fd, (char *)hiov[i].iov_base, (int)hiov[i].iov_len, dmsg_flags);
+                if (r < 0) {
+                    if (n == 0) n = -1;
+                    break;
+                }
+                n += r;
+                if ((size_t)r < hiov[i].iov_len) break;
+            }
+#else
             struct msghdr mh;
             memset(&mh, 0, sizeof(mh));
             mh.msg_iov = hiov;
             mh.msg_iovlen = (int)iovlen;
-            int dmsg_flags = (ctx->args[2] & 0x40 /* Linux MSG_DONTWAIT */) ? MSG_DONTWAIT : 0;
             ssize_t n = (ctx->number == 46)
                 ? sendmsg(fd, &mh, dmsg_flags)
                 : recvmsg(fd, &mh, dmsg_flags);
+#endif
             free(hiov);
             if (n >= 0 && ctx->number == 47) {
                 r3_mem_write_u64(image, msg_va + 40, 0);
@@ -2670,12 +3064,28 @@ static int64_t sys_sendrecvmsg32(R3_GuestImage *image, int fd, uint64_t msg_va, 
         hiov[i].iov_len = len;
     }
     if (!ok) { free(hiov); return -EFAULT; }
+    int dflags = (flags & 0x40) ? MSG_DONTWAIT : 0;
+#ifdef _WIN32
+    ssize_t n = 0;
+    for (uint32_t i = 0; i < iovlen; i++) {
+        if (hiov[i].iov_len == 0) continue;
+        int r = is_recv
+            ? recv(fd, (char *)hiov[i].iov_base, (int)hiov[i].iov_len, dflags)
+            : send(fd, (const char *)hiov[i].iov_base, (int)hiov[i].iov_len, dflags);
+        if (r < 0) {
+            if (n == 0) n = -1;
+            break;
+        }
+        n += r;
+        if ((size_t)r < hiov[i].iov_len) break;
+    }
+#else
     struct msghdr mh;
     memset(&mh, 0, sizeof(mh));
     mh.msg_iov = hiov;
     mh.msg_iovlen = (int)iovlen;
-    int dflags = (flags & 0x40) ? MSG_DONTWAIT : 0;
     ssize_t n = is_recv ? recvmsg(fd, &mh, dflags) : sendmsg(fd, &mh, dflags);
+#endif
     int e = errno;
     free(hiov);
     if (n >= 0 && is_recv) {
@@ -2852,10 +3262,14 @@ int64_t r3_syscall_i386(R3_GuestImage *image, R3_SyscallContext *ctx) {
             } else {
                 char path[1024];
                 resolve_guest_path(image, raw_path, path, sizeof(path));
+#ifdef _WIN32
+                rc = stat(path, &st);
+#else
                 int dflags = (flags & 0x100) ? AT_SYMLINK_NOFOLLOW : 0;
                 rc = (dirfd == -100 || path[0] == '/')
                     ? ((dflags & AT_SYMLINK_NOFOLLOW) ? lstat(path, &st) : stat(path, &st))
                     : fstatat(dirfd, path, &st, dflags);
+#endif
             }
             if (rc != 0) { ret = map_darwin_errno(errno); break; }
             struct linux_stat64_i386 lst;

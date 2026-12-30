@@ -1,0 +1,51 @@
+#!/bin/bash
+set -e
+
+CONSOLE_USER=$(stat -f "%Su" /dev/console 2>/dev/null || echo "$USER")
+USER_HOME=$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+[ -z "$USER_HOME" ] && USER_HOME="/Users/$CONSOLE_USER"
+
+# Register Rosetta3.app with LaunchServices as default .elf handler
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/Rosetta3.app" || true
+
+# Ad-hoc sign with MAP_JIT entitlements
+codesign --force --entitlements "/usr/local/share/rosetta3/entitlements.plist" --sign - "/usr/local/bin/rosetta3" "/usr/local/bin/rosetta3-watcher" "/usr/local/lib/librosetta3_hook.dylib" 2>/dev/null || true
+codesign --force --deep --entitlements "/usr/local/share/rosetta3/entitlements.plist" --sign - "/Applications/Rosetta3.app" 2>/dev/null || true
+
+# Install & load LaunchAgent for the console user
+PLIST_DIR="$USER_HOME/Library/LaunchAgents"
+PLIST="$PLIST_DIR/org.rosetta3.elf-watcher.plist"
+mkdir -p "$PLIST_DIR"
+cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>org.rosetta3.elf-watcher</string>
+  <key>ProgramArguments</key><array>
+    <string>/usr/local/bin/rosetta3-watcher</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>$USER_HOME/Library/Logs/rosetta3-watcher.log</string>
+</dict></plist>
+EOF
+chown "$CONSOLE_USER" "$PLIST" 2>/dev/null || true
+
+USER_UID=$(id -u "$CONSOLE_USER" 2>/dev/null || true)
+if [ -n "$USER_UID" ]; then
+    launchctl bootout "gui/$USER_UID" "$PLIST" 2>/dev/null || true
+    launchctl bootstrap "gui/$USER_UID" "$PLIST" 2>/dev/null || true
+fi
+
+# Add zsh .elf hook to ~/.zshrc if not present
+ZSHRC="$USER_HOME/.zshrc"
+if [ -f "$ZSHRC" ]; then
+    if ! grep -q "rosetta3-hook.zsh" "$ZSHRC"; then
+        printf '\n# Rosetta3 auto-runner for .elf binaries\n[ -f /usr/local/share/rosetta3/rosetta3-hook.zsh ] && source /usr/local/share/rosetta3/rosetta3-hook.zsh\n' >> "$ZSHRC"
+    fi
+else
+    printf '# Rosetta3 auto-runner for .elf binaries\n[ -f /usr/local/share/rosetta3/rosetta3-hook.zsh ] && source /usr/local/share/rosetta3/rosetta3-hook.zsh\n' > "$ZSHRC"
+    chown "$CONSOLE_USER" "$ZSHRC" 2>/dev/null || true
+fi
+
+exit 0

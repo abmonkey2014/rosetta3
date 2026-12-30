@@ -3,7 +3,23 @@
 #include "syscall_translator.h"
 #include "win32_thunk.h"
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static void r3_win_rand_buf_x64(void *buf, size_t len) {
+    uint8_t *p = (uint8_t *)buf;
+    LARGE_INTEGER li;
+    QueryPerformanceCounter(&li);
+    uint64_t seed = (uint64_t)li.QuadPart ^ (uint64_t)GetCurrentProcessId();
+    for (size_t i = 0; i < len; i++) {
+        seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        p[i] = (uint8_t)(seed >> 32);
+    }
+}
+#define arc4random_buf(b, l) r3_win_rand_buf_x64((b), (l))
+#else
 #include <mach/mach_time.h>
+#endif
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -1535,7 +1551,13 @@ static int exec_step_inner(R3_GuestImage *img,
             }
 
             if (op2 == 0x31) { /* RDTSC */
+#ifdef _WIN32
+                LARGE_INTEGER li;
+                QueryPerformanceCounter(&li);
+                uint64_t tsc = (uint64_t)li.QuadPart;
+#else
                 uint64_t tsc = mach_absolute_time();
+#endif
                 write_reg(cpu, R3_REG_RAX, 4, tsc & 0xFFFFFFFFULL, false);
                 write_reg(cpu, R3_REG_RDX, 4, (tsc >> 32) & 0xFFFFFFFFULL, false);
                 return 0;

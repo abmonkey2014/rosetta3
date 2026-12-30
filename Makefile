@@ -25,7 +25,7 @@ OBJC_SRCS := src/R3CocoaBridge.m src/R3Translator.m src/main.m
 C_OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(C_SRCS))
 OBJC_OBJS := $(patsubst src/%.m,$(BUILD_DIR)/%.o,$(OBJC_SRCS))
 
-.PHONY: all app hook watcher install test test-hook clean
+.PHONY: all app hook watcher install test test-hook win64 msi pkg dist clean
 
 all: $(BIN) $(HOOK_DYLIB) $(WATCHER)
 
@@ -146,3 +146,44 @@ test: $(BIN) $(TEST_GEN)
 
 clean:
 	rm -rf $(BUILD_DIR)
+
+WIN_CC := x86_64-w64-mingw32-gcc
+WIN_CFLAGS := -std=c11 -Wall -Wextra -O2 -Isrc
+WIN_DIR := $(BUILD_DIR)/win64
+WIN_C_SRCS := src/elf_loader.c src/pe_loader.c src/win32_thunk.c src/syscall_translator.c src/x86_64_exec.c src/aarch64_exec.c src/jit_arm64.c src/win_gui_bridge.c src/win_host_main.c
+WIN_C_OBJS := $(patsubst src/%.c,$(WIN_DIR)/%.o,$(WIN_C_SRCS))
+
+$(WIN_DIR):
+	mkdir -p $(WIN_DIR)
+
+$(WIN_DIR)/%.o: src/%.c | $(WIN_DIR)
+	$(WIN_CC) $(WIN_CFLAGS) -c $< -o $@
+
+$(WIN_DIR)/rosetta3.exe: $(WIN_C_OBJS)
+	$(WIN_CC) -static $(WIN_C_OBJS) -o $@ -lws2_32 -lgdi32 -luser32 -ladvapi32 -lpthread
+
+$(WIN_DIR)/rosetta3-watcher.exe: $(WIN_DIR)/win_watcher.o
+	$(WIN_CC) -static $< -o $@ -mwindows -luser32 -ladvapi32
+
+win64: $(WIN_DIR)/rosetta3.exe $(WIN_DIR)/rosetta3-watcher.exe
+
+msi: win64
+	wixl --arch x64 -v packaging/windows/rosetta3.wxs -o $(BUILD_DIR)/Rosetta3-1.00-x64.msi
+	@ls -lh $(BUILD_DIR)/Rosetta3-1.00-x64.msi
+
+pkg: app $(HOOK_DYLIB) $(WATCHER)
+	@rm -rf $(BUILD_DIR)/pkgroot $(BUILD_DIR)/rosetta3-component.pkg $(BUILD_DIR)/Rosetta3-1.00-arm64.pkg
+	@mkdir -p $(BUILD_DIR)/pkgroot/usr/local/bin $(BUILD_DIR)/pkgroot/usr/local/lib $(BUILD_DIR)/pkgroot/usr/local/share/rosetta3 $(BUILD_DIR)/pkgroot/Applications
+	@cp $(BIN) $(BUILD_DIR)/pkgroot/usr/local/bin/rosetta3
+	@cp $(WATCHER) $(BUILD_DIR)/pkgroot/usr/local/bin/rosetta3-watcher
+	@cp $(HOOK_DYLIB) $(BUILD_DIR)/pkgroot/usr/local/lib/librosetta3_hook.dylib
+	@cp entitlements.plist $(BUILD_DIR)/pkgroot/usr/local/share/rosetta3/entitlements.plist
+	@cp -R $(BUILD_DIR)/Rosetta3.app $(BUILD_DIR)/pkgroot/Applications/Rosetta3.app
+	@codesign --force --entitlements entitlements.plist --sign - $(BUILD_DIR)/pkgroot/usr/local/bin/rosetta3 $(BUILD_DIR)/pkgroot/usr/local/bin/rosetta3-watcher $(BUILD_DIR)/pkgroot/usr/local/lib/librosetta3_hook.dylib
+	@codesign --force --deep --entitlements entitlements.plist --sign - $(BUILD_DIR)/pkgroot/Applications/Rosetta3.app
+	@chmod +x packaging/darwin/postinstall
+	pkgbuild --root $(BUILD_DIR)/pkgroot --scripts packaging/darwin --identifier org.rosetta3.pkg --version 1.00 --install-location / $(BUILD_DIR)/rosetta3-component.pkg
+	productbuild --distribution packaging/darwin/Distribution.xml --resources . --package-path $(BUILD_DIR) $(BUILD_DIR)/Rosetta3-1.00-arm64.pkg
+	@ls -lh $(BUILD_DIR)/Rosetta3-1.00-arm64.pkg
+
+dist: pkg msi

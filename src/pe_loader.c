@@ -4,7 +4,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 
 #define IMAGE_FILE_MACHINE_I386  0x014CU
 #define IMAGE_FILE_MACHINE_AMD64 0x8664U
