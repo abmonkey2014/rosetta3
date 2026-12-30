@@ -38,6 +38,7 @@ R3_JIT_STATS=1 rosetta3 --trace path/to/binary.elf [args...]
 ```
 
 ## Verified Linux Binaries
-- **BusyBox 1.35.0 (`x86_64-linux-musl`)**: `uname -a`, `arch`, `echo`, `pwd`, `ls`, `ls -la`, `id`, `date`, `stat`
+- **BusyBox 1.35.0 (`x86_64-linux-musl` & `i386` / `aarch64` / `glibc`)**: `uname -a`, `arch`, `echo`, `pwd`, `ls`, `ls -la`, `id`, `date`, `stat`, `free`, `nproc`, `sh`
+- **`fastfetch` (`x86_64` dynamic `glibc` ELF64)**: runs live via `ld-linux-x86-64.so.2` with real host chip, uptime, and VM memory reporting
 - **`xeyes 1.3.1` (`x86_64` dynamic ELF64)**: runs live via `ld-musl-x86_64.so.1` + XQuartz
 - **Spin-off 32→64 SwiftUI GUI**: `32-bit-to-64-bit`

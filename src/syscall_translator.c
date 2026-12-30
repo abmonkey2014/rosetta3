@@ -13,6 +13,7 @@ int64_t r3_cocoa_gui_dispatch(R3_GuestImage *image,
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <mach/mach.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -582,35 +583,55 @@ static int open_virtual_proc(R3_GuestImage *image, const char *guest_path) {
         sysctlbyname("hw.memsize", &mem_bytes, &sz, NULL, 0);
         uint64_t total_kb = mem_bytes / 1024ULL;
         uint64_t free_kb  = total_kb / 2ULL;
-        uint64_t cache_kb = total_kb / 4ULL;
+        uint64_t avail_kb = total_kb / 2ULL;
+        uint64_t cache_kb = 0;
+
+        vm_size_t page_sz = 4096;
+        host_page_size(mach_host_self(), &page_sz);
+        vm_statistics64_data_t vmstat;
+        mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+        if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vmstat, &count) == KERN_SUCCESS) {
+            uint64_t pkb = (uint64_t)page_sz / 1024ULL;
+            free_kb  = ((uint64_t)vmstat.free_count + (uint64_t)vmstat.speculative_count) * pkb;
+            cache_kb = ((uint64_t)vmstat.external_page_count + (uint64_t)vmstat.purgeable_count) * pkb;
+            avail_kb = ((uint64_t)vmstat.free_count + (uint64_t)vmstat.inactive_count +
+                        (uint64_t)vmstat.speculative_count + (uint64_t)vmstat.purgeable_count) * pkb;
+            if (avail_kb > total_kb) avail_kb = total_kb;
+        }
         len = (size_t)snprintf(content, sizeof(content),
                                "MemTotal:       %8llu kB\n"
                                "MemFree:        %8llu kB\n"
                                "MemAvailable:   %8llu kB\n"
-                               "Buffers:        %8llu kB\n"
+                               "Buffers:               0 kB\n"
                                "Cached:         %8llu kB\n"
+                               "Shmem:                 0 kB\n"
+                               "SReclaimable:          0 kB\n"
                                "SwapTotal:             0 kB\n"
                                "SwapFree:              0 kB\n",
                                (unsigned long long)total_kb,
                                (unsigned long long)free_kb,
-                               (unsigned long long)(free_kb + cache_kb),
-                               (unsigned long long)(cache_kb / 4),
+                               (unsigned long long)avail_kb,
                                (unsigned long long)cache_kb);
     } else if (strcmp(guest_path, "/proc/cpuinfo") == 0) {
         int ncpu = 4;
         size_t sz = sizeof(ncpu);
         sysctlbyname("hw.ncpu", &ncpu, &sz, NULL, 0);
         if (ncpu < 1) ncpu = 1;
+        char brand[128] = "Apple Silicon";
+        size_t bsz = sizeof(brand);
+        if (sysctlbyname("machdep.cpu.brand_string", brand, &bsz, NULL, 0) != 0 || brand[0] == '\0') {
+            snprintf(brand, sizeof(brand), "Apple Silicon");
+        }
         for (int i = 0; i < ncpu && len + 256 < sizeof(content); i++) {
             len += (size_t)snprintf(content + len, sizeof(content) - len,
                                     "processor\t: %d\n"
                                     "vendor_id\t: GenuineIntel\n"
                                     "cpu family\t: 6\n"
                                     "model\t\t: 158\n"
-                                    "model name\t: Rosetta3 Virtual x86 CPU on Apple Silicon\n"
+                                    "model name\t: %s (Rosetta3)\n"
                                     "cpu MHz\t\t: 3200.000\n"
                                     "flags\t\t: fpu tsc cx8 cmov mmx fxsr sse sse2\n\n",
-                                    i);
+                                    i, brand);
         }
     } else if (strcmp(guest_path, "/proc/self/maps") == 0) {
         if (image->lock_initialized) pthread_rwlock_rdlock(&image->mem_lock);
