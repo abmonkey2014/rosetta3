@@ -1,11 +1,20 @@
 # Drop-in zsh integration to automatically run .elf (and ELF) binaries via rosetta3.
 # Sourced from ~/.zshrc
 
-: "${ROSETTA3_BIN:=$HOME/.local/bin/rosetta3}"
+if [[ -z "${ROSETTA3_BIN:-}" ]]; then
+  if [[ -x "/usr/local/bin/rosetta3" ]]; then
+    ROSETTA3_BIN="/usr/local/bin/rosetta3"
+  elif [[ -x "$HOME/.local/bin/rosetta3" ]]; then
+    ROSETTA3_BIN="$HOME/.local/bin/rosetta3"
+  else
+    ROSETTA3_BIN="/usr/local/bin/rosetta3"
+  fi
+fi
+export ROSETTA3_BIN
 
 case ":$PATH:" in
-  *":$HOME/.local/bin:"*) ;;
-  *) export PATH="$HOME/.local/bin:$PATH" ;;
+  *":/usr/local/bin:"*) ;;
+  *) export PATH="/usr/local/bin:$PATH" ;;
 esac
 
 _rosetta3_is_elf() {
@@ -43,7 +52,15 @@ r3run() {
 }
 
 r3exec() {
+  local hook_dylib="${ROSETTA3_HOOK_DYLIB:-}"
+  if [[ -z "$hook_dylib" ]]; then
+    if [[ -f "/usr/local/lib/librosetta3_hook.dylib" ]]; then
+      hook_dylib="/usr/local/lib/librosetta3_hook.dylib"
+    else
+      hook_dylib="$HOME/.local/lib/librosetta3_hook.dylib"
+    fi
+  fi
   ROSETTA3_BIN="$ROSETTA3_BIN" \
-  DYLD_INSERT_LIBRARIES="${ROSETTA3_HOOK_DYLIB:-$HOME/.local/lib/librosetta3_hook.dylib}" \
+  DYLD_INSERT_LIBRARIES="$hook_dylib" \
   "$@"
 }

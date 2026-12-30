@@ -1,0 +1,167 @@
+#ifdef __linux__
+#error "are you fucking stupid you are on linux just exec a elf"
+#endif
+
+#import <Foundation/Foundation.h>
+#include <sys/stat.h>
+
+static int run_tool(NSString *launchPath, NSArray<NSString *> *args, NSString *cwd) {
+    NSTask *task = [[NSTask alloc] init];
+    task.executableURL = [NSURL fileURLWithPath:launchPath];
+    task.arguments = args;
+    if (cwd) {
+        task.currentDirectoryURL = [NSURL fileURLWithPath:cwd];
+    }
+    NSError *err = nil;
+    if (![task launchAndReturnError:&err]) {
+        fprintf(stderr, "r3-packager: failed to launch %s: %s\n",
+                launchPath.UTF8String, err.localizedDescription.UTF8String);
+        return 1;
+    }
+    [task waitUntilExit];
+    return task.terminationStatus;
+}
+
+static BOOL copy_item(NSString *src, NSString *dst) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm removeItemAtPath:dst error:nil];
+    NSString *parent = [dst stringByDeletingLastPathComponent];
+    NSError *err = nil;
+    if (![fm createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:nil error:&err]) {
+        fprintf(stderr, "r3-packager: mkdir %s failed: %s\n",
+                parent.UTF8String, err.localizedDescription.UTF8String);
+        return NO;
+    }
+    if (![fm copyItemAtPath:src toPath:dst error:&err]) {
+        fprintf(stderr, "r3-packager: copy %s -> %s failed: %s\n",
+                src.UTF8String, dst.UTF8String, err.localizedDescription.UTF8String);
+        return NO;
+    }
+    return YES;
+}
+
+static int build_darwin_pkg(NSString *root, NSString *version) {
+    NSString *buildDir = [root stringByAppendingPathComponent:@"build"];
+    NSString *pkgRoot = [buildDir stringByAppendingPathComponent:@"pkgroot"];
+    NSString *compPkg = [buildDir stringByAppendingPathComponent:@"rosetta3-component.pkg"];
+    NSString *outPkg = [buildDir stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"Rosetta3-%@-arm64.pkg", version]];
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm removeItemAtPath:pkgRoot error:nil];
+    [fm removeItemAtPath:compPkg error:nil];
+    [fm removeItemAtPath:outPkg error:nil];
+
+    NSDictionary<NSString *, NSString *> *files = @{
+        @"build/rosetta3": @"usr/local/bin/rosetta3",
+        @"build/rosetta3-watcher": @"usr/local/bin/rosetta3-watcher",
+        @"build/librosetta3_hook.dylib": @"usr/local/lib/librosetta3_hook.dylib",
+        @"entitlements.plist": @"usr/local/share/rosetta3/entitlements.plist",
+        @"scripts/rosetta3-hook.zsh": @"usr/local/share/rosetta3/rosetta3-hook.zsh",
+        @"build/Rosetta3.app": @"Applications/Rosetta3.app",
+    };
+
+    for (NSString *relSrc in files) {
+        NSString *src = [root stringByAppendingPathComponent:relSrc];
+        NSString *dst = [pkgRoot stringByAppendingPathComponent:files[relSrc]];
+        if (!copy_item(src, dst)) return 1;
+    }
+
+    NSString *entitlements = [root stringByAppendingPathComponent:@"entitlements.plist"];
+    NSArray<NSString *> *signTargets = @[
+        [pkgRoot stringByAppendingPathComponent:@"usr/local/bin/rosetta3"],
+        [pkgRoot stringByAppendingPathComponent:@"usr/local/bin/rosetta3-watcher"],
+        [pkgRoot stringByAppendingPathComponent:@"usr/local/lib/librosetta3_hook.dylib"],
+    ];
+    for (NSString *t in signTargets) {
+        if (run_tool(@"/usr/bin/codesign",
+                     @[@"--force", @"--entitlements", entitlements, @"--sign", @"-", t], root) != 0) {
+            return 1;
+        }
+    }
+    NSString *appTarget = [pkgRoot stringByAppendingPathComponent:@"Applications/Rosetta3.app"];
+    if (run_tool(@"/usr/bin/codesign",
+                 @[@"--force", @"--deep", @"--entitlements", entitlements, @"--sign", @"-", appTarget], root) != 0) {
+        return 1;
+    }
+
+    NSString *postinstall = [root stringByAppendingPathComponent:@"packaging/darwin/postinstall"];
+    chmod(postinstall.UTF8String, 0755);
+
+    if (run_tool(@"/usr/bin/pkgbuild", @[
+            @"--root", pkgRoot,
+            @"--scripts", [root stringByAppendingPathComponent:@"packaging/darwin"],
+            @"--identifier", @"org.rosetta3.pkg",
+            @"--version", version,
+            @"--install-location", @"/",
+            compPkg
+        ], root) != 0) {
+        return 1;
+    }
+
+    if (run_tool(@"/usr/bin/productbuild", @[
+            @"--distribution", [root stringByAppendingPathComponent:@"packaging/darwin/Distribution.xml"],
+            @"--resources", root,
+            @"--package-path", buildDir,
+            outPkg
+        ], root) != 0) {
+        return 1;
+    }
+
+    printf("Created %s\n", outPkg.UTF8String);
+    return 0;
+}
+
+static int build_windows_msi(NSString *root, NSString *version) {
+    NSString *buildDir = [root stringByAppendingPathComponent:@"build"];
+    NSString *wxs = [root stringByAppendingPathComponent:@"packaging/windows/rosetta3.wxs"];
+    NSString *outMsi = [buildDir stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"Rosetta3-%@-x64.msi", version]];
+
+    NSString *wixlPath = @"/opt/homebrew/bin/wixl";
+    if (![[NSFileManager defaultManager] isExecutableFileAtPath:wixlPath]) {
+        wixlPath = @"/usr/local/bin/wixl";
+    }
+    if (run_tool(wixlPath, @[@"--arch", @"x64", @"-v", wxs, @"-o", outMsi], root) != 0) {
+        return 1;
+    }
+    printf("Created %s\n", outMsi.UTF8String);
+    return 0;
+}
+
+int main(int argc, const char *argv[]) {
+    @autoreleasepool {
+        BOOL doPkg = NO;
+        BOOL doMsi = NO;
+        NSString *version = @"1.01";
+        NSString *root = [[NSFileManager defaultManager] currentDirectoryPath];
+
+        for (int i = 1; i < argc; i++) {
+            NSString *arg = [NSString stringWithUTF8String:argv[i]];
+            if ([arg isEqualToString:@"--pkg"]) {
+                doPkg = YES;
+            } else if ([arg isEqualToString:@"--msi"]) {
+                doMsi = YES;
+            } else if ([arg isEqualToString:@"--all"]) {
+                doPkg = YES;
+                doMsi = YES;
+            } else if ([arg isEqualToString:@"--version"] && i + 1 < argc) {
+                version = [NSString stringWithUTF8String:argv[++i]];
+            } else if ([arg isEqualToString:@"--root"] && i + 1 < argc) {
+                root = [NSString stringWithUTF8String:argv[++i]];
+            } else {
+                fprintf(stderr, "Usage: %s [--pkg] [--msi] [--all] [--version X.YY] [--root DIR]\n", argv[0]);
+                return 2;
+            }
+        }
+
+        if (!doPkg && !doMsi) {
+            doPkg = YES;
+            doMsi = YES;
+        }
+
+        if (doPkg && build_darwin_pkg(root, version) != 0) return 1;
+        if (doMsi && build_windows_msi(root, version) != 0) return 1;
+    }
+    return 0;
+}

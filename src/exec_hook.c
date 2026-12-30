@@ -10,7 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define ROSETTA3_DEFAULT_BIN "/Users/aaron/.local/bin/rosetta3"
+#define ROSETTA3_DEFAULT_BIN "/usr/local/bin/rosetta3"
 
 static bool is_elf_file(const char *path) {
     if (!path || path[0] == '\0') return false;
@@ -27,9 +27,20 @@ static bool is_elf_file(const char *path) {
 }
 
 static const char *get_rosetta3_path(void) {
+    static char home_bin[1024];
     const char *env = getenv("ROSETTA3_BIN");
     if (env && env[0] != '\0' && access(env, X_OK) == 0) {
         return env;
+    }
+    if (access(ROSETTA3_DEFAULT_BIN, X_OK) == 0) {
+        return ROSETTA3_DEFAULT_BIN;
+    }
+    const char *home = getenv("HOME");
+    if (home && home[0] != '\0') {
+        snprintf(home_bin, sizeof(home_bin), "%s/.local/bin/rosetta3", home);
+        if (access(home_bin, X_OK) == 0) {
+            return home_bin;
+        }
     }
     return ROSETTA3_DEFAULT_BIN;
 }
