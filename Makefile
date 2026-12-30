@@ -31,7 +31,7 @@ OBJC_SRCS := src/R3CocoaBridge.m src/R3Translator.m src/main.m
 C_OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(C_SRCS))
 OBJC_OBJS := $(patsubst src/%.m,$(BUILD_DIR)/%.o,$(OBJC_SRCS))
 
-.PHONY: all app hook watcher install test test-hook pkg-tool mac-intel pkg-intel win64 msi pkg dist clean
+.PHONY: all app hook watcher install test test-hook pkg-tool mac-intel pkg-intel win64 win32 msi msi-x86 pkg dist clean
 
 all: $(BIN) $(HOOK_DYLIB) $(WATCHER)
 
@@ -186,9 +186,31 @@ pkg-tool: $(PKG_TOOL)
 
 win64: $(WIN_DIR)/rosetta3.exe $(WIN_DIR)/rosetta3-watcher.exe
 
+WIN32_CC := i686-w64-mingw32-gcc
+WIN32_DIR := $(BUILD_DIR)/win32
+WIN32_C_OBJS := $(patsubst src/%.c,$(WIN32_DIR)/%.o,$(WIN_C_SRCS))
+
+$(WIN32_DIR):
+	mkdir -p $(WIN32_DIR)
+
+$(WIN32_DIR)/%.o: src/%.c | $(WIN32_DIR)
+	$(WIN32_CC) $(WIN_CFLAGS) -c $< -o $@
+
+$(WIN32_DIR)/rosetta3.exe: $(WIN32_C_OBJS)
+	$(WIN32_CC) -static $(WIN32_C_OBJS) -o $@ -lws2_32 -lgdi32 -luser32 -ladvapi32 -lpthread
+
+$(WIN32_DIR)/rosetta3-watcher.exe: $(WIN32_DIR)/win_watcher.o
+	$(WIN32_CC) -static $< -o $@ -mwindows -luser32 -ladvapi32
+
+win32: $(WIN32_DIR)/rosetta3.exe $(WIN32_DIR)/rosetta3-watcher.exe
+
 msi: win64 $(PKG_TOOL)
-	$(PKG_TOOL) --msi --version $(VERSION)
+	$(PKG_TOOL) --msi --arch x64 --version $(VERSION)
 	@ls -lh $(BUILD_DIR)/Rosetta3-$(VERSION)-x64.msi
+
+msi-x86: win32 $(PKG_TOOL)
+	$(PKG_TOOL) --msi --arch x86 --version $(VERSION)
+	@ls -lh $(BUILD_DIR)/Rosetta3-$(VERSION)-x86.msi
 
 pkg: app $(HOOK_DYLIB) $(WATCHER) $(PKG_TOOL)
 	$(PKG_TOOL) --pkg --arch $(ARCH) --build-dir $(BUILD_DIR) --version $(VERSION)
@@ -203,4 +225,4 @@ pkg-intel: $(PKG_TOOL)
 	@cp build/intel/Rosetta3-$(VERSION)-x86_64.pkg build/Rosetta3-$(VERSION)-x86_64.pkg
 	@ls -lh build/Rosetta3-$(VERSION)-x86_64.pkg
 
-dist: pkg pkg-intel msi
+dist: pkg pkg-intel msi msi-x86

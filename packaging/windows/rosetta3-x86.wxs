@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="Rosetta3 (x86)"
+           Language="1033"
+           Version="1.0.2"
+           Manufacturer="Rosetta3 Project"
+           UpgradeCode="7A9B4C2D-8E1F-4A5B-9C3D-1E2F3A4B5C6E">
+    <Package InstallerVersion="200" Compressed="yes" InstallScope="perMachine"/>
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Rosetta3 is already installed."/>
+    <MediaTemplate EmbedCab="yes"/>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFilesFolder">
+        <Directory Id="INSTALLDIR" Name="Rosetta3">
+          <Component Id="MainExecutable" Guid="11223344-5566-7788-99AA-BBCCDDEEFF11">
+            <File Id="Rosetta3Exe" Source="build/win32/rosetta3.exe" KeyPath="yes"/>
+            <Environment Id="PATH" Name="PATH" Value="[INSTALLDIR]" Permanent="no" Part="last" Action="set" System="yes"/>
+            <RegistryKey Root="HKLM" Key="Software\Classes\.elf">
+              <RegistryValue Type="string" Value="Rosetta3.ELFFile"/>
+            </RegistryKey>
+            <RegistryKey Root="HKLM" Key="Software\Classes\Rosetta3.ELFFile">
+              <RegistryValue Type="string" Value="Linux ELF Binary (Rosetta3)"/>
+            </RegistryKey>
+            <RegistryKey Root="HKLM" Key="Software\Classes\Rosetta3.ELFFile\shell\open\command">
+              <RegistryValue Type="string" Value='"[INSTALLDIR]rosetta3.exe" "%1" %*'/>
+            </RegistryKey>
+          </Component>
+          <Component Id="WatcherExecutable" Guid="11223344-5566-7788-99AA-BBCCDDEEFF12">
+            <File Id="WatcherExe" Source="build/win32/rosetta3-watcher.exe" KeyPath="yes"/>
+            <RegistryKey Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run">
+              <RegistryValue Name="Rosetta3ELFWatcher" Type="string" Value='"[INSTALLDIR]rosetta3-watcher.exe"'/>
+            </RegistryKey>
+          </Component>
+          <Component Id="Docs" Guid="11223344-5566-7788-99AA-BBCCDDEEFF13">
+            <File Id="LicenseFile" Source="LICENSE" KeyPath="yes"/>
+            <File Id="ReadmeFile" Source="README.md"/>
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <Feature Id="ProductFeature" Title="Rosetta3" Level="1">
+      <ComponentRef Id="MainExecutable"/>
+      <ComponentRef Id="WatcherExecutable"/>
+      <ComponentRef Id="Docs"/>
+    </Feature>
+  </Product>
+</Wix>

@@ -156,17 +156,20 @@ static int build_darwin_pkg(NSString *root, NSString *buildSubdir, NSString *arc
     return 0;
 }
 
-static int build_windows_msi(NSString *root, NSString *version) {
+static int build_windows_msi(NSString *root, NSString *arch, NSString *version) {
     NSString *buildDir = [root stringByAppendingPathComponent:@"build"];
-    NSString *wxs = [root stringByAppendingPathComponent:@"packaging/windows/rosetta3.wxs"];
+    BOOL isX86 = [arch isEqualToString:@"x86"];
+    NSString *wxs = [root stringByAppendingPathComponent:
+        isX86 ? @"packaging/windows/rosetta3-x86.wxs" : @"packaging/windows/rosetta3.wxs"];
+    NSString *msiArch = isX86 ? @"x86" : @"x64";
     NSString *outMsi = [buildDir stringByAppendingPathComponent:
-        [NSString stringWithFormat:@"Rosetta3-%@-x64.msi", version]];
+        [NSString stringWithFormat:@"Rosetta3-%@-%@.msi", version, msiArch]];
 
     NSString *wixlPath = @"/opt/homebrew/bin/wixl";
     if (![[NSFileManager defaultManager] isExecutableFileAtPath:wixlPath]) {
         wixlPath = @"/usr/local/bin/wixl";
     }
-    if (run_tool(wixlPath, @[@"--arch", @"x64", @"-v", wxs, @"-o", outMsi], root) != 0) {
+    if (run_tool(wixlPath, @[@"--arch", msiArch, @"-v", wxs, @"-o", outMsi], root) != 0) {
         return 1;
     }
     printf("Created %s\n", outMsi.UTF8String);
@@ -211,7 +214,7 @@ int main(int argc, const char *argv[]) {
         }
 
         if (doPkg && build_darwin_pkg(root, buildSubdir, arch, version) != 0) return 1;
-        if (doMsi && build_windows_msi(root, version) != 0) return 1;
+        if (doMsi && build_windows_msi(root, arch, version) != 0) return 1;
     }
     return 0;
 }

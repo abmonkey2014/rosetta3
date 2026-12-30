@@ -62,13 +62,14 @@ static uint64_t add_with_carry(uint64_t x, uint64_t y, bool carry_in, bool is64,
     uint64_t mask = is64 ? ~0ULL : 0xFFFFFFFFULL;
     uint64_t ux = x & mask;
     uint64_t uy = y & mask;
-    __uint128_t ures = (__uint128_t)ux + (__uint128_t)uy + (carry_in ? 1 : 0);
-    uint64_t res = (uint64_t)ures & mask;
+    uint64_t s1 = ux + uy;
+    uint64_t s2 = s1 + (carry_in ? 1ULL : 0ULL);
+    uint64_t res = s2 & mask;
 
     unsigned bits = is64 ? 64 : 32;
     bool n = ((res >> (bits - 1)) & 1) != 0;
     bool z = (res == 0);
-    bool c = is64 ? ((ures >> 64) != 0) : ((ures >> 32) != 0);
+    bool c = is64 ? ((s1 < ux) || (s2 < s1)) : ((s2 >> 32) != 0);
     bool sx = ((ux >> (bits - 1)) & 1) != 0;
     bool sy = ((uy >> (bits - 1)) & 1) != 0;
     bool sr = n;
@@ -768,9 +769,21 @@ ldst_pair_done:
                 uint64_t prod = (uint64_t)(uint32_t)a * (uint64_t)(uint32_t)b;
                 res = o0 ? (acc - prod) : (acc + prod);
             } else if (op31 == 2 && is64) { /* SMULH */
-                res = (uint64_t)(((__int128)(int64_t)a * (__int128)(int64_t)b) >> 64);
+                bool neg = (((int64_t)a < 0) != ((int64_t)b < 0));
+                uint64_t ua = ((int64_t)a < 0) ? (uint64_t)(-((int64_t)a + 1)) + 1ULL : a;
+                uint64_t ub = ((int64_t)b < 0) ? (uint64_t)(-((int64_t)b + 1)) + 1ULL : b;
+                uint64_t a0 = (uint32_t)ua, a1 = ua >> 32, b0 = (uint32_t)ub, b1 = ub >> 32;
+                uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+                uint64_t mid = (p00 >> 32) + (uint32_t)p01 + (uint32_t)p10;
+                uint64_t lo = (p00 & 0xFFFFFFFFULL) | (mid << 32);
+                uint64_t hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+                if (neg) { lo = ~lo + 1ULL; hi = ~hi + (lo == 0 ? 1ULL : 0ULL); }
+                res = hi;
             } else if (op31 == 6 && is64) { /* UMULH */
-                res = (uint64_t)(((__uint128_t)a * (__uint128_t)b) >> 64);
+                uint64_t a0 = (uint32_t)a, a1 = a >> 32, b0 = (uint32_t)b, b1 = b >> 32;
+                uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+                uint64_t mid = (p00 >> 32) + (uint32_t)p01 + (uint32_t)p10;
+                res = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
             } else {
                 goto unsupported;
             }

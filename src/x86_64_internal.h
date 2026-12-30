@@ -312,6 +312,88 @@ static inline bool write_rm(R3_GuestImage *img, R3_X86_64_CPU *cpu, bool is_reg,
     return r3_mem_write(img, addr, &val, size);
 }
 
+static inline uint64_t r3_mul_u64(uint64_t a, uint64_t b, uint64_t *hi_out) {
+#ifdef __SIZEOF_INT128__
+    __uint128_t p = (__uint128_t)a * (__uint128_t)b;
+    if (hi_out) *hi_out = (uint64_t)(p >> 64);
+    return (uint64_t)p;
+#else
+    uint64_t a0 = (uint32_t)a, a1 = a >> 32;
+    uint64_t b0 = (uint32_t)b, b1 = b >> 32;
+    uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+    uint64_t mid = (p00 >> 32) + (uint32_t)p01 + (uint32_t)p10;
+    if (hi_out) *hi_out = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    return (p00 & 0xFFFFFFFFULL) | (mid << 32);
+#endif
+}
+
+static inline uint64_t r3_mul_i64(int64_t a, int64_t b, int64_t *hi_out, bool *ov_out) {
+#ifdef __SIZEOF_INT128__
+    __int128 p = (__int128)a * (__int128)b;
+    int64_t lo = (int64_t)p;
+    if (hi_out) *hi_out = (int64_t)((__uint128_t)p >> 64);
+    if (ov_out) *ov_out = ((__int128)lo != p);
+    return (uint64_t)lo;
+#else
+    bool neg = ((a < 0) != (b < 0));
+    uint64_t ua = (a < 0) ? (uint64_t)(-(a + 1)) + 1ULL : (uint64_t)a;
+    uint64_t ub = (b < 0) ? (uint64_t)(-(b + 1)) + 1ULL : (uint64_t)b;
+    uint64_t hi = 0;
+    uint64_t lo = r3_mul_u64(ua, ub, &hi);
+    if (neg) {
+        lo = ~lo + 1ULL;
+        hi = ~hi + (lo == 0 ? 1ULL : 0ULL);
+    }
+    if (hi_out) *hi_out = (int64_t)hi;
+    if (ov_out) *ov_out = ((int64_t)hi != ((int64_t)lo >> 63));
+    return lo;
+#endif
+}
+
+static inline uint64_t r3_udiv128(uint64_t hi, uint64_t lo, uint64_t den, uint64_t *rem_out) {
+#ifdef __SIZEOF_INT128__
+    __uint128_t num = ((__uint128_t)hi << 64) | lo;
+    if (rem_out) *rem_out = (uint64_t)(num % den);
+    return (uint64_t)(num / den);
+#else
+    uint64_t q = 0, r = hi % den;
+    for (int i = 63; i >= 0; i--) {
+        uint64_t bit = (lo >> i) & 1ULL;
+        bool ov = (r >> 63) != 0;
+        r = (r << 1) | bit;
+        if (ov || r >= den) {
+            r -= den;
+            q |= (1ULL << i);
+        }
+    }
+    if (rem_out) *rem_out = r;
+    return q;
+#endif
+}
+
+static inline uint64_t r3_idiv128(int64_t hi, uint64_t lo, int64_t den, int64_t *rem_out) {
+#ifdef __SIZEOF_INT128__
+    __int128 num = ((__int128)hi << 64) | lo;
+    __int128 d = (__int128)den;
+    if (rem_out) *rem_out = (int64_t)(num % d);
+    return (uint64_t)(int64_t)(num / d);
+#else
+    bool num_neg = (hi < 0);
+    bool den_neg = (den < 0);
+    uint64_t uhi = (uint64_t)hi, ulo = lo;
+    if (num_neg) {
+        ulo = ~ulo + 1ULL;
+        uhi = ~uhi + (ulo == 0 ? 1ULL : 0ULL);
+    }
+    uint64_t uden = den_neg ? ((uint64_t)(-(den + 1)) + 1ULL) : (uint64_t)den;
+    uint64_t urem = 0;
+    uint64_t uq = r3_udiv128(uhi, ulo, uden, &urem);
+    int64_t sq = (num_neg != den_neg) ? -(int64_t)uq : (int64_t)uq;
+    if (rem_out) *rem_out = num_neg ? -(int64_t)urem : (int64_t)urem;
+    return (uint64_t)sq;
+#endif
+}
+
 static inline uint64_t alu_op(R3_X86_64_CPU *cpu, unsigned op, uint64_t a, uint64_t b, unsigned size, bool *write_back) {
     uint64_t res = 0;
     *write_back = true;
@@ -329,10 +411,12 @@ static inline uint64_t alu_op(R3_X86_64_CPU *cpu, unsigned op, uint64_t a, uint6
             uint64_t m = mask_for_size(size);
             uint64_t s = sign_bit(size);
             uint64_t am = a & m, bm = b & m;
-            __uint128_t full = (__uint128_t)am + (__uint128_t)bm + c;
-            res = (uint64_t)full & m;
+            uint64_t sum1 = am + bm;
+            uint64_t sum2 = sum1 + c;
+            bool cf = (size == 8) ? ((sum1 < am) || (sum2 < sum1)) : ((sum2 >> (size * 8)) != 0);
+            res = sum2 & m;
             cpu->rflags &= ~(R3_CF | R3_OF | R3_ZF | R3_SF | R3_PF | R3_AF);
-            if ((full >> (size * 8)) != 0) cpu->rflags |= R3_CF;
+            if (cf) cpu->rflags |= R3_CF;
             if (((~(am ^ bm)) & (am ^ res)) & s) cpu->rflags |= R3_OF;
             if (((am ^ bm ^ res) & 0x10ULL) != 0) cpu->rflags |= R3_AF;
             if (res == 0) cpu->rflags |= R3_ZF;
@@ -345,10 +429,11 @@ static inline uint64_t alu_op(R3_X86_64_CPU *cpu, unsigned op, uint64_t a, uint6
             uint64_t m = mask_for_size(size);
             uint64_t s = sign_bit(size);
             uint64_t am = a & m, bm = b & m;
-            __uint128_t sub = (__uint128_t)bm + c;
-            res = (am - (uint64_t)sub) & m;
+            uint64_t sub = bm + c;
+            bool cf = (c && bm == m) || (am < sub);
+            res = (am - sub) & m;
             cpu->rflags &= ~(R3_CF | R3_OF | R3_ZF | R3_SF | R3_PF | R3_AF);
-            if ((__uint128_t)am < sub) cpu->rflags |= R3_CF;
+            if (cf) cpu->rflags |= R3_CF;
             if (((am ^ bm) & (am ^ res)) & s) cpu->rflags |= R3_OF;
             if (((am ^ bm ^ res) & 0x10ULL) != 0) cpu->rflags |= R3_AF;
             if (res == 0) cpu->rflags |= R3_ZF;

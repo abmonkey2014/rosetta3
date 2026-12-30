@@ -178,10 +178,7 @@ static int exec_step_inner(R3_GuestImage *img,
             bool ov = false;
             uint64_t res = 0;
             if (op_size == 8) {
-                __int128 prod = (__int128)(int64_t)a * (__int128)(int64_t)imm;
-                int64_t trunc = (int64_t)prod;
-                res = (uint64_t)trunc;
-                ov = ((__int128)trunc != prod);
+                res = r3_mul_i64((int64_t)a, (int64_t)imm, NULL, &ov);
             } else if (op_size == 4) {
                 int64_t prod = (int64_t)(int32_t)a * (int64_t)(int32_t)imm;
                 res = (uint64_t)(uint32_t)prod;
@@ -776,10 +773,10 @@ static int exec_step_inner(R3_GuestImage *img,
                 case 4: { /* MUL unsigned */
                     bool ov = false;
                     if (size == 8) {
-                        __uint128_t prod = (__uint128_t)cpu->gpr[R3_REG_RAX] * (__uint128_t)val;
-                        cpu->gpr[R3_REG_RAX] = (uint64_t)prod;
-                        cpu->gpr[R3_REG_RDX] = (uint64_t)(prod >> 64);
-                        ov = (cpu->gpr[R3_REG_RDX] != 0);
+                        uint64_t hi = 0;
+                        cpu->gpr[R3_REG_RAX] = r3_mul_u64(cpu->gpr[R3_REG_RAX], val, &hi);
+                        cpu->gpr[R3_REG_RDX] = hi;
+                        ov = (hi != 0);
                     } else if (size == 4) {
                         uint64_t prod = (cpu->gpr[R3_REG_RAX] & 0xFFFFFFFFULL) * (val & 0xFFFFFFFFULL);
                         write_reg(cpu, R3_REG_RAX, 4, prod & 0xFFFFFFFFULL, pfx.has_rex);
@@ -802,10 +799,9 @@ static int exec_step_inner(R3_GuestImage *img,
                 case 5: { /* IMUL signed 1-operand */
                     bool ov = false;
                     if (size == 8) {
-                        __int128 prod = (__int128)(int64_t)cpu->gpr[R3_REG_RAX] * (__int128)(int64_t)val;
-                        cpu->gpr[R3_REG_RAX] = (uint64_t)prod;
-                        cpu->gpr[R3_REG_RDX] = (uint64_t)((__uint128_t)prod >> 64);
-                        ov = ((__int128)(int64_t)cpu->gpr[R3_REG_RAX] != prod);
+                        int64_t hi = 0;
+                        cpu->gpr[R3_REG_RAX] = r3_mul_i64((int64_t)cpu->gpr[R3_REG_RAX], (int64_t)val, &hi, &ov);
+                        cpu->gpr[R3_REG_RDX] = (uint64_t)hi;
                     } else if (size == 4) {
                         int64_t prod = (int64_t)(int32_t)cpu->gpr[R3_REG_RAX] * (int64_t)(int32_t)val;
                         write_reg(cpu, R3_REG_RAX, 4, (uint64_t)prod & 0xFFFFFFFFULL, pfx.has_rex);
@@ -828,9 +824,9 @@ static int exec_step_inner(R3_GuestImage *img,
                 case 6: { /* DIV unsigned */
                     if (val == 0) { snprintf(err_buf, err_sz, "Divide by zero"); return -1; }
                     if (size == 8) {
-                        __uint128_t num = ((__uint128_t)cpu->gpr[R3_REG_RDX] << 64) | cpu->gpr[R3_REG_RAX];
-                        cpu->gpr[R3_REG_RAX] = (uint64_t)(num / val);
-                        cpu->gpr[R3_REG_RDX] = (uint64_t)(num % val);
+                        uint64_t rem = 0;
+                        cpu->gpr[R3_REG_RAX] = r3_udiv128(cpu->gpr[R3_REG_RDX], cpu->gpr[R3_REG_RAX], val, &rem);
+                        cpu->gpr[R3_REG_RDX] = rem;
                     } else if (size == 4) {
                         uint64_t num = ((cpu->gpr[R3_REG_RDX] & 0xFFFFFFFFULL) << 32) | (cpu->gpr[R3_REG_RAX] & 0xFFFFFFFFULL);
                         write_reg(cpu, R3_REG_RAX, 4, num / val, pfx.has_rex);
@@ -849,10 +845,9 @@ static int exec_step_inner(R3_GuestImage *img,
                 case 7: { /* IDIV signed */
                     if (val == 0) { snprintf(err_buf, err_sz, "Divide by zero"); return -1; }
                     if (size == 8) {
-                        __int128 num = ((__int128)(int64_t)cpu->gpr[R3_REG_RDX] << 64) | (uint64_t)cpu->gpr[R3_REG_RAX];
-                        __int128 den = (__int128)(int64_t)val;
-                        cpu->gpr[R3_REG_RAX] = (uint64_t)(int64_t)(num / den);
-                        cpu->gpr[R3_REG_RDX] = (uint64_t)(int64_t)(num % den);
+                        int64_t rem = 0;
+                        cpu->gpr[R3_REG_RAX] = r3_idiv128((int64_t)cpu->gpr[R3_REG_RDX], cpu->gpr[R3_REG_RAX], (int64_t)val, &rem);
+                        cpu->gpr[R3_REG_RDX] = (uint64_t)rem;
                     } else if (size == 4) {
                         int64_t num = ((int64_t)(int32_t)cpu->gpr[R3_REG_RDX] << 32) | (uint32_t)cpu->gpr[R3_REG_RAX];
                         int64_t den = (int64_t)(int32_t)val;

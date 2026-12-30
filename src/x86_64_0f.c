@@ -1008,10 +1008,7 @@ int r3_exec_0f(R3_GuestImage *img, R3_X86_64_CPU *cpu, R3_Prefixes pfx,
         bool ov = false;
         uint64_t res = 0;
         if (op_size == 8) {
-            __int128 prod = (__int128)(int64_t)a * (__int128)(int64_t)b;
-            int64_t trunc = (int64_t)prod;
-            res = (uint64_t)trunc;
-            ov = ((__int128)trunc != prod);
+            res = r3_mul_i64((int64_t)a, (int64_t)b, NULL, &ov);
         } else if (op_size == 4) {
             int64_t prod = (int64_t)(int32_t)a * (int64_t)(int32_t)b;
             res = (uint64_t)(uint32_t)prod;

@@ -28,6 +28,18 @@ static void print_info(void) {
            arch);
 }
 
+static bool is_32bit_only_windows(void) {
+#if defined(_WIN64)
+    return false;
+#else
+    BOOL wow64 = FALSE;
+    if (IsWow64Process(GetCurrentProcess(), &wow64) && wow64) {
+        return false;
+    }
+    return true;
+#endif
+}
+
 static bool is_elf_file(const char *path) {
     FILE *fp = fopen(path, "rb");
     if (!fp) return false;
@@ -93,6 +105,12 @@ int main(int argc, char *argv[]) {
             r3_elf_free(&image);
             return 0;
         }
+    }
+
+    if (!inspect && !image.is_32bit && is_32bit_only_windows()) {
+        fprintf(stderr, "can't run 64 bit binarys because your system is 32 bit\n");
+        r3_elf_free(&image);
+        return 1;
     }
 
     r3_cocoa_gui_set_headless(headless);
