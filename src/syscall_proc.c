@@ -610,11 +610,12 @@ static void find_rosetta3_bin(char *out, size_t out_sz) {
     snprintf(out, out_sz, "rosetta3");
 }
 
-static int read_guest_str_array(R3_GuestImage *image, uint64_t arr_va, bool is32,
-                                char *out[], size_t max_items) {
-    if (arr_va == 0) { out[0] = NULL; return 0; }
-    size_t count = 0;
-    while (count + 1 < max_items) {
+static char **read_guest_str_array_dyn(R3_GuestImage *image, uint64_t arr_va, bool is32, int *out_count) {
+    size_t cap = 64, count = 0;
+    char **out = calloc(cap, sizeof(char *));
+    if (!out) { if (out_count) *out_count = 0; return NULL; }
+    if (arr_va == 0) { if (out_count) *out_count = 0; return out; }
+    while (count < 65535) {
         uint64_t ptr = 0;
         if (is32) {
             uint32_t p32 = 0;
@@ -626,10 +627,17 @@ static int read_guest_str_array(R3_GuestImage *image, uint64_t arr_va, bool is32
         if (ptr == 0) break;
         char buf[4096];
         if (!r3_copy_guest_cstr(image, ptr, buf, sizeof(buf))) break;
+        if (count + 2 >= cap) {
+            cap *= 2;
+            char **grown = realloc(out, cap * sizeof(char *));
+            if (!grown) break;
+            out = grown;
+        }
         out[count++] = strdup(buf);
     }
     out[count] = NULL;
-    return (int)count;
+    if (out_count) *out_count = (int)count;
+    return out;
 }
 
 int64_t r3_sys_execve(R3_GuestImage *image,
@@ -648,15 +656,16 @@ int64_t r3_sys_execve(R3_GuestImage *image,
         return r3_map_darwin_errno(errno);
     }
 
-    char **guest_argv = calloc(1024, sizeof(char *));
-    char **guest_envp = calloc(1024, sizeof(char *));
-    char **spawn_argv = calloc(1026, sizeof(char *));
+    int argc = 0, envc = 0;
+    char **guest_argv = read_guest_str_array_dyn(image, argv_va, is32, &argc);
+    char **guest_envp = read_guest_str_array_dyn(image, envp_va, is32, &envc);
+    char **spawn_argv = calloc((size_t)argc + 3, sizeof(char *));
     if (!guest_argv || !guest_envp || !spawn_argv) {
-        free(guest_argv); free(guest_envp); free(spawn_argv);
+        if (guest_argv) { for (int i = 0; i < argc; i++) free(guest_argv[i]); free(guest_argv); }
+        if (guest_envp) { for (int i = 0; i < envc; i++) free(guest_envp[i]); free(guest_envp); }
+        free(spawn_argv);
         return -ENOMEM;
     }
-    int argc = read_guest_str_array(image, argv_va, is32, guest_argv, 1024);
-    int envc = read_guest_str_array(image, envp_va, is32, guest_envp, 1024);
 
     char rosetta_bin[1024] = {0};
     const char *spawn_path = resolved;
@@ -667,12 +676,12 @@ int64_t r3_sys_execve(R3_GuestImage *image,
         spawn_path = rosetta_bin;
         spawn_argv[0] = rosetta_bin;
         spawn_argv[1] = resolved;
-        for (int i = 1; i < argc && i + 1 < 1025; i++) {
+        for (int i = 1; i < argc; i++) {
             spawn_argv[i + 1] = guest_argv[i];
         }
     } else {
         spawn_argv[0] = argc > 0 ? guest_argv[0] : resolved;
-        for (int i = 1; i < argc && i < 1025; i++) {
+        for (int i = 1; i < argc; i++) {
             spawn_argv[i] = guest_argv[i];
         }
     }
@@ -760,24 +769,42 @@ int64_t r3_sys_execve(R3_GuestImage *image,
         if ((!sr32 || !sr32[0]) && image && image->is_32bit && image->sysroot[0]) sr32 = image->sysroot;
         const char *sr64 = getenv("ROSETTA3_SYSROOT_ARM64");
         const char *nor2 = getenv("R3_NO_ROSETTA2");
-        const char *keys[4] = { "ROSETTA3_SYSROOT=", "ROSETTA3_SYSROOT32=", "ROSETTA3_SYSROOT_ARM64=", "R3_NO_ROSETTA2=" };
-        const char *vals[4] = { sr, sr32, sr64, nor2 };
-        for (int k = 0; k < 4; k++) {
-            if (!vals[k] || !vals[k][0] || envc >= 1023) continue;
-            size_t klen = strlen(keys[k]);
-            bool found = false;
-            for (int e = 0; e < envc; e++) {
-                if (guest_envp[e] && strncmp(guest_envp[e], keys[k], klen) == 0) { found = true; break; }
-            }
-            if (!found) {
-                char kv[1024];
-                snprintf(kv, sizeof(kv), "%s%s", keys[k], vals[k]);
-                guest_envp[envc++] = strdup(kv);
-                guest_envp[envc] = NULL;
+        const char *argv0_val = (argc > 0 && guest_argv[0] && guest_argv[0][0]) ? guest_argv[0] : NULL;
+        const char *keys[5] = { "ROSETTA3_SYSROOT=", "ROSETTA3_SYSROOT32=", "ROSETTA3_SYSROOT_ARM64=", "R3_NO_ROSETTA2=", "ROSETTA3_ARGV0=" };
+        const char *vals[5] = { sr, sr32, sr64, nor2, argv0_val };
+        char **grown_env = realloc(guest_envp, (size_t)(envc + 6) * sizeof(char *));
+        if (grown_env) {
+            guest_envp = grown_env;
+            for (int k = 0; k < 5; k++) {
+                if (!vals[k] || !vals[k][0]) continue;
+                size_t klen = strlen(keys[k]);
+                bool found = false;
+                for (int e = 0; e < envc; e++) {
+                    if (guest_envp[e] && strncmp(guest_envp[e], keys[k], klen) == 0) { found = true; break; }
+                }
+                if (!found) {
+                    char kv[4096];
+                    snprintf(kv, sizeof(kv), "%s%s", keys[k], vals[k]);
+                    guest_envp[envc++] = strdup(kv);
+                    guest_envp[envc] = NULL;
+                }
             }
         }
     }
     char **use_env = (envp_va != 0) ? guest_envp : environ;
+    if (is_elf && envp_va == 0 && argc > 0 && guest_argv[0] && guest_argv[0][0]) {
+        setenv("ROSETTA3_ARGV0", guest_argv[0], 1);
+    }
+    if (!(cpu && cpu->is_vfork)) {
+        if (strchr(spawn_path, '/') != NULL) execve(spawn_path, spawn_argv, use_env);
+        else execvp(spawn_path, spawn_argv);
+        int ee = errno;
+        posix_spawn_file_actions_destroy(&fa);
+        for (int i = 0; i < argc; i++) free(guest_argv[i]);
+        for (int i = 0; i < envc; i++) free(guest_envp[i]);
+        free(guest_argv); free(guest_envp); free(spawn_argv);
+        return r3_map_darwin_errno(ee);
+    }
     int sp_err = (strchr(spawn_path, '/') != NULL)
         ? posix_spawn(&child_pid, spawn_path, &fa, NULL, spawn_argv, use_env)
         : posix_spawnp(&child_pid, spawn_path, &fa, NULL, spawn_argv, use_env);

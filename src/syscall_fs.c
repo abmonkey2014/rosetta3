@@ -386,7 +386,7 @@ int64_t r3_sys_readv_generic(R3_GuestImage *image, int fd, uint64_t iov_addr, ui
     return total;
 }
 
-int64_t r3_sys_openat(R3_GuestImage *image, int dirfd, uint64_t path_addr, int flags, int mode) {
+int64_t r3_sys_openat_arch(R3_GuestImage *image, int dirfd, uint64_t path_addr, int flags, int mode, bool is_aarch64) {
     char raw_path[1024];
     char path[1024];
     if (!r3_copy_guest_cstr(image, path_addr, raw_path, sizeof(raw_path))) {
@@ -415,7 +415,7 @@ int64_t r3_sys_openat(R3_GuestImage *image, int dirfd, uint64_t path_addr, int f
         if (vfd >= 0) return vfd;
     }
     r3_resolve_guest_path(image, raw_path, path, sizeof(path));
-    int darwin_flags = r3_translate_open_flags(flags);
+    int darwin_flags = r3_translate_open_flags_arch(flags, is_aarch64);
     int fd;
 #ifdef _WIN32
     if (dirfd != -100 && path[0] != '/' && path[0] != '\\' && !(path[0] && path[1] == ':')) {
@@ -443,6 +443,10 @@ int64_t r3_sys_openat(R3_GuestImage *image, int dirfd, uint64_t path_addr, int f
     }
 #endif
     return fd < 0 ? r3_map_darwin_errno(errno) : (int64_t)fd;
+}
+
+int64_t r3_sys_openat(R3_GuestImage *image, int dirfd, uint64_t path_addr, int flags, int mode) {
+    return r3_sys_openat_arch(image, dirfd, path_addr, flags, mode, false);
 }
 
 int64_t r3_sys_brk(R3_GuestImage *image, uint64_t new_brk) {

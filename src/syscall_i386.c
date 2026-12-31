@@ -193,7 +193,7 @@ int64_t r3_syscall_i386(R3_GuestImage *image, R3_SyscallContext *ctx) {
             int status = 0;
             pid_t p = waitpid((pid_t)(int32_t)ctx->args[0], &status, (int)ctx->args[2]);
             if (p < 0) { ret = r3_map_darwin_errno(errno); break; }
-            if (ctx->args[1] != 0) r3_mem_write_u32(image, ctx->args[1], (uint32_t)status);
+            if (ctx->args[1] != 0) r3_mem_write_u32(image, ctx->args[1], (uint32_t)r3_translate_host_wait_status(status));
             ret = (int64_t)p;
             break;
         }

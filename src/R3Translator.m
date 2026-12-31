@@ -237,46 +237,37 @@ static BOOL isELFMagicAtPath(NSString *path) {
     for (int i = 0; i < argc; i++) {
         argv[i] = fullArgs[(NSUInteger)i].UTF8String;
     }
-    const char *hostDisplay = getenv("DISPLAY");
-    const char *hostShell   = getenv("SHELL");
-    const char *hostUser    = getenv("USER");
-    const char *hostHome    = getenv("HOME");
-    const char *hostTerm    = getenv("TERM");
-    const char *hostTermProg = getenv("TERM_PROGRAM");
-    const char *hostTermVer  = getenv("TERM_PROGRAM_VERSION");
-    const char *hostColor    = getenv("COLORTERM");
-    const char *hostLang     = getenv("LANG");
-    const char *hostQtPlat   = getenv("QT_QPA_PLATFORM");
-    const char *hostXdgRt    = getenv("XDG_RUNTIME_DIR");
-    const char *hostDbus     = getenv("DBUS_SESSION_BUS_ADDRESS");
-    const char *hostXauth    = getenv("XAUTHORITY");
-    char displayEnv[256] = {0}, shellEnv[256] = {0}, userEnv[128] = {0}, homeEnv[512] = {0}, termEnv[128] = {0};
-    char termProgEnv[128] = {0}, termVerEnv[128] = {0}, colorEnv[128] = {0}, langEnv[128] = {0};
-    char qtPlatEnv[128] = {0}, xdgRtEnv[256] = {0}, dbusEnv[256] = {0}, xauthEnv[512] = {0};
-    const char *envp[24];
-    int envIdx = 0;
-    snprintf(termEnv, sizeof(termEnv), "TERM=%s", (hostTerm && hostTerm[0]) ? hostTerm : "xterm-256color");
-    envp[envIdx++] = termEnv;
-    envp[envIdx++] = "PATH=/usr/bin:/bin";
-    if (hostShell && hostShell[0])       { snprintf(shellEnv, sizeof(shellEnv), "SHELL=%s", hostShell); envp[envIdx++] = shellEnv; }
-    if (hostUser && hostUser[0])         { snprintf(userEnv, sizeof(userEnv), "USER=%s", hostUser); envp[envIdx++] = userEnv; }
-    if (hostHome && hostHome[0])         { snprintf(homeEnv, sizeof(homeEnv), "HOME=%s", hostHome); envp[envIdx++] = homeEnv; }
-    if (hostTermProg && hostTermProg[0]) { snprintf(termProgEnv, sizeof(termProgEnv), "TERM_PROGRAM=%s", hostTermProg); envp[envIdx++] = termProgEnv; }
-    if (hostTermVer && hostTermVer[0])   { snprintf(termVerEnv, sizeof(termVerEnv), "TERM_PROGRAM_VERSION=%s", hostTermVer); envp[envIdx++] = termVerEnv; }
-    if (hostColor && hostColor[0])       { snprintf(colorEnv, sizeof(colorEnv), "COLORTERM=%s", hostColor); envp[envIdx++] = colorEnv; }
-    if (hostLang && hostLang[0])         { snprintf(langEnv, sizeof(langEnv), "LANG=%s", hostLang); envp[envIdx++] = langEnv; }
-    if (hostQtPlat && hostQtPlat[0])     { snprintf(qtPlatEnv, sizeof(qtPlatEnv), "QT_QPA_PLATFORM=%s", hostQtPlat); envp[envIdx++] = qtPlatEnv; }
-    if (hostXdgRt && hostXdgRt[0])       { snprintf(xdgRtEnv, sizeof(xdgRtEnv), "XDG_RUNTIME_DIR=%s", hostXdgRt); envp[envIdx++] = xdgRtEnv; }
-    if (hostDbus && hostDbus[0])         { snprintf(dbusEnv, sizeof(dbusEnv), "DBUS_SESSION_BUS_ADDRESS=%s", hostDbus); envp[envIdx++] = dbusEnv; }
-    if (hostXauth && hostXauth[0])       { snprintf(xauthEnv, sizeof(xauthEnv), "XAUTHORITY=%s", hostXauth); envp[envIdx++] = xauthEnv; }
-    if (hostDisplay && hostDisplay[0] != '\0') {
-        snprintf(displayEnv, sizeof(displayEnv), "DISPLAY=%s", hostDisplay);
-        envp[envIdx++] = displayEnv;
-    } else {
+
+    extern char **environ;
+    size_t envCap = 64, envIdx = 0;
+    char **envp = calloc(envCap, sizeof(char *));
+    bool hasTerm = false, hasPath = false, hasDisplay = false;
+    if (environ) {
+        for (char **ep = environ; *ep; ep++) {
+            const char *e = *ep;
+            if (strncmp(e, "DYLD_", 5) == 0 ||
+                strncmp(e, "ROSETTA3_HOOK_", 14) == 0 ||
+                strncmp(e, "ROSETTA3_ARGV0=", 15) == 0) {
+                continue;
+            }
+            if (strncmp(e, "TERM=", 5) == 0) hasTerm = true;
+            if (strncmp(e, "PATH=", 5) == 0) hasPath = true;
+            if (strncmp(e, "DISPLAY=", 8) == 0 && e[8] != '\0') hasDisplay = true;
+            if (envIdx + 4 >= envCap) {
+                envCap *= 2;
+                envp = realloc(envp, envCap * sizeof(char *));
+            }
+            envp[envIdx++] = strdup(e);
+        }
+    }
+    if (!hasTerm) envp[envIdx++] = strdup("TERM=xterm-256color");
+    if (!hasPath) envp[envIdx++] = strdup("PATH=/usr/bin:/bin");
+    if (!hasDisplay) {
         NSString *autoDisplay = [R3Translator ensureXQuartzRunningInBackground];
         if (autoDisplay.length > 0) {
+            char displayEnv[256];
             snprintf(displayEnv, sizeof(displayEnv), "DISPLAY=%s", autoDisplay.UTF8String);
-            envp[envIdx++] = displayEnv;
+            envp[envIdx++] = strdup(displayEnv);
         }
     }
     envp[envIdx] = NULL;
@@ -289,9 +280,11 @@ static BOOL isELFMagicAtPath(NSString *path) {
         rc = r3_pe_load(path.fileSystemRepresentation, argc, argv, &image, &imp, errBuf, sizeof(errBuf));
         if (rc == 0) image.pe_imports = imp;
     } else {
-        rc = r3_elf_load(path.fileSystemRepresentation, argc, argv, envp, &image, errBuf, sizeof(errBuf));
+        rc = r3_elf_load(path.fileSystemRepresentation, argc, argv, (const char *const *)envp, &image, errBuf, sizeof(errBuf));
     }
     free(argv);
+    for (size_t i = 0; i < envIdx; i++) free(envp[i]);
+    free(envp);
 
     if (rc != 0) {
         if (error) {

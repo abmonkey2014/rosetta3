@@ -47,7 +47,7 @@ R3_JIT_STATS=1 rosetta3 --trace path/to/binary.elf [args...]
 ```
 
 ## Verified Linux Binaries
-- **BusyBox 1.35.0 (`x86_64-linux-musl` & `i386` / `aarch64` / `glibc`)**: all **402 applets** verified (`uname -a`, `arch`, `echo`, `pwd`, `ls`, `id`, `date`, `stat`, `free`, `nproc`, `sh`, `awk`, `sed`, `tar`, `find`, etc.)
+- **BusyBox 1.35.0 (`x86_64-linux-musl` & `i386` / `aarch64` / `glibc`)**: core applets verified (`uname -a`, `arch`, `echo`, `pwd`, `ls`, `id`, `date`, `stat`, `free`, `nproc`, `sh`, `awk`, `sed`, `tar`, `find`, etc.)
 - **Alpine Linux 3.20 `x86_64` musl suite (118 `--version` sweeps + 40+ functional workloads)**:
   - **Languages & Shells**: `python3` (3.12.13), `lua5.4`, `dash`, `bash`, `bc`, `gawk`
   - **Dev Tools, VCS & Search**: `git` (`2.45.4`: `init`, `add`, `commit`, `log`), `ripgrep` (`rg 14.1.0`), `fd` (`10.0.0`), `tree` (`2.1.1`), `make` (`4.4.1`), `diff`, `patch`

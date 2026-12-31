@@ -330,6 +330,8 @@ struct linux_statx {
 /* Internal cross-module syscall helpers */
 int64_t r3_map_darwin_errno(int e);
 int r3_translate_open_flags(int linux_flags);
+int r3_translate_open_flags_arch(int linux_flags, bool is_aarch64);
+int r3_translate_host_wait_status(int status);
 bool r3_copy_guest_cstr(R3_GuestImage *image, uint64_t addr, char *dst, size_t max_len);
 void r3_resolve_guest_path(const R3_GuestImage *image, const char *guest_path, char *out, size_t out_sz);
 
@@ -343,6 +345,7 @@ int64_t r3_sys_write(R3_GuestImage *image, int fd, uint64_t buf_addr, uint64_t c
 int64_t r3_sys_writev_generic(R3_GuestImage *image, int fd, uint64_t iov_addr, uint64_t iovcnt, bool iov32);
 int64_t r3_sys_readv_generic(R3_GuestImage *image, int fd, uint64_t iov_addr, uint64_t iovcnt, bool iov32);
 int64_t r3_sys_openat(R3_GuestImage *image, int dirfd, uint64_t path_addr, int flags, int mode);
+int64_t r3_sys_openat_arch(R3_GuestImage *image, int dirfd, uint64_t path_addr, int flags, int mode, bool is_aarch64);
 int64_t r3_sys_brk(R3_GuestImage *image, uint64_t new_brk);
 int64_t r3_sys_mmap(R3_GuestImage *image, uint64_t addr, uint64_t length, uint64_t prot, uint64_t map_flags, int64_t fd, uint64_t offset);
 int64_t r3_sys_clock_gettime_generic(R3_GuestImage *image, uint64_t clk_id, uint64_t ts_addr, bool time32);

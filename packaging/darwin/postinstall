@@ -36,10 +36,9 @@ if [ ! -d "/Applications/Utilities/XQuartz.app" ]; then
     fi
 fi
 
-# Install & load LaunchAgent for the console user
-PLIST_DIR="$USER_HOME/Library/LaunchAgents"
-PLIST="$PLIST_DIR/org.rosetta3.elf-watcher.plist"
-mkdir -p "$PLIST_DIR"
+# Install LaunchAgent in /Library/LaunchAgents (disabled by default; opt-in via R3_ENABLE_WATCHER=1)
+PLIST="/Library/LaunchAgents/org.rosetta3.elf-watcher.plist"
+mkdir -p "/Library/LaunchAgents"
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -50,10 +49,9 @@ cat > "$PLIST" <<EOF
   </array>
   <key>RunAtLoad</key><false/>
   <key>KeepAlive</key><false/>
-  <key>StandardErrorPath</key><string>$USER_HOME/Library/Logs/rosetta3-watcher.log</string>
 </dict></plist>
 EOF
-chown "$CONSOLE_USER" "$PLIST" 2>/dev/null || true
+chmod 644 "$PLIST"
 
 if [ "${R3_ENABLE_WATCHER:-0}" = "1" ]; then
     USER_UID=$(id -u "$CONSOLE_USER" 2>/dev/null || true)
@@ -63,15 +61,18 @@ if [ "${R3_ENABLE_WATCHER:-0}" = "1" ]; then
     fi
 fi
 
-# Add zsh .elf hook to ~/.zshrc if not present
+# Add zsh .elf hook to ~/.zshrc as the console user (never follow symlinks as root)
 ZSHRC="$USER_HOME/.zshrc"
-if [ -f "$ZSHRC" ]; then
-    if ! grep -q "rosetta3-hook.zsh" "$ZSHRC"; then
-        printf '\n# Rosetta3 auto-runner for .elf binaries\n[ -f /usr/local/share/rosetta3/rosetta3-hook.zsh ] && source /usr/local/share/rosetta3/rosetta3-hook.zsh\n' >> "$ZSHRC"
-    fi
-else
-    printf '# Rosetta3 auto-runner for .elf binaries\n[ -f /usr/local/share/rosetta3/rosetta3-hook.zsh ] && source /usr/local/share/rosetta3/rosetta3-hook.zsh\n' > "$ZSHRC"
-    chown "$CONSOLE_USER" "$ZSHRC" 2>/dev/null || true
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ -d "$USER_HOME" ] && [ ! -L "$ZSHRC" ]; then
+    sudo -u "$CONSOLE_USER" sh -c '
+        if [ -f "$1" ]; then
+            if ! grep -q "rosetta3-hook.zsh" "$1"; then
+                printf "\n# Rosetta3 auto-runner for .elf binaries\n[ -f /usr/local/share/rosetta3/rosetta3-hook.zsh ] && source /usr/local/share/rosetta3/rosetta3-hook.zsh\n" >> "$1"
+            fi
+        else
+            printf "# Rosetta3 auto-runner for .elf binaries\n[ -f /usr/local/share/rosetta3/rosetta3-hook.zsh ] && source /usr/local/share/rosetta3/rosetta3-hook.zsh\n" > "$1"
+        fi
+    ' _ "$ZSHRC" || true
 fi
 
 exit 0

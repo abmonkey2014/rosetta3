@@ -825,48 +825,78 @@ static int exec_step_inner(R3_GuestImage *img,
                     return 0;
                 }
                 case 6: { /* DIV unsigned */
-                    if (val == 0) { snprintf(err_buf, err_sz, "Divide by zero"); return -1; }
+                    if (val == 0) goto raise_fpe;
                     if (size == 8) {
+                        uint64_t rdx = cpu->gpr[R3_REG_RDX];
+                        if (rdx >= val) goto raise_fpe;
                         uint64_t rem = 0;
-                        cpu->gpr[R3_REG_RAX] = r3_udiv128(cpu->gpr[R3_REG_RDX], cpu->gpr[R3_REG_RAX], val, &rem);
+                        cpu->gpr[R3_REG_RAX] = r3_udiv128(rdx, cpu->gpr[R3_REG_RAX], val, &rem);
                         cpu->gpr[R3_REG_RDX] = rem;
                     } else if (size == 4) {
                         uint64_t num = ((cpu->gpr[R3_REG_RDX] & 0xFFFFFFFFULL) << 32) | (cpu->gpr[R3_REG_RAX] & 0xFFFFFFFFULL);
-                        write_reg(cpu, R3_REG_RAX, 4, num / val, pfx.has_rex);
+                        uint64_t q = num / val;
+                        if (q > 0xFFFFFFFFULL) goto raise_fpe;
+                        write_reg(cpu, R3_REG_RAX, 4, q, pfx.has_rex);
                         write_reg(cpu, R3_REG_RDX, 4, num % val, pfx.has_rex);
                     } else if (size == 2) {
                         uint32_t num = (uint32_t)(((cpu->gpr[R3_REG_RDX] & 0xFFFFULL) << 16) | (cpu->gpr[R3_REG_RAX] & 0xFFFFULL));
-                        write_reg(cpu, R3_REG_RAX, 2, num / (uint32_t)val, pfx.has_rex);
+                        uint32_t q = num / (uint32_t)val;
+                        if (q > 0xFFFFU) goto raise_fpe;
+                        write_reg(cpu, R3_REG_RAX, 2, q, pfx.has_rex);
                         write_reg(cpu, R3_REG_RDX, 2, num % (uint32_t)val, pfx.has_rex);
                     } else {
                         uint16_t num = (uint16_t)(cpu->gpr[R3_REG_RAX] & 0xFFFFULL);
-                        write_reg(cpu, R3_REG_RAX, 1, num / (uint16_t)val, false);
+                        uint16_t q = num / (uint16_t)val;
+                        if (q > 0xFFU) goto raise_fpe;
+                        write_reg(cpu, R3_REG_RAX, 1, q, false);
                         cpu->gpr[R3_REG_RAX] = (cpu->gpr[R3_REG_RAX] & ~0xFF00ULL) | ((uint64_t)(num % (uint16_t)val) << 8);
                     }
                     return 0;
                 }
                 case 7: { /* IDIV signed */
-                    if (val == 0) { snprintf(err_buf, err_sz, "Divide by zero"); return -1; }
+                    if (val == 0) goto raise_fpe;
                     if (size == 8) {
+                        int64_t rdx = (int64_t)cpu->gpr[R3_REG_RDX];
+                        int64_t den = (int64_t)val;
+                        if (den == -1 && rdx == -1 && cpu->gpr[R3_REG_RAX] == 0x8000000000000000ULL) goto raise_fpe;
                         int64_t rem = 0;
-                        cpu->gpr[R3_REG_RAX] = r3_idiv128((int64_t)cpu->gpr[R3_REG_RDX], cpu->gpr[R3_REG_RAX], (int64_t)val, &rem);
+                        cpu->gpr[R3_REG_RAX] = r3_idiv128(rdx, cpu->gpr[R3_REG_RAX], den, &rem);
                         cpu->gpr[R3_REG_RDX] = (uint64_t)rem;
                     } else if (size == 4) {
                         int64_t num = ((int64_t)(int32_t)cpu->gpr[R3_REG_RDX] << 32) | (uint32_t)cpu->gpr[R3_REG_RAX];
                         int64_t den = (int64_t)(int32_t)val;
-                        write_reg(cpu, R3_REG_RAX, 4, (uint32_t)(int32_t)(num / den), pfx.has_rex);
+                        int64_t q = num / den;
+                        if (q < INT32_MIN || q > INT32_MAX) goto raise_fpe;
+                        write_reg(cpu, R3_REG_RAX, 4, (uint32_t)(int32_t)q, pfx.has_rex);
                         write_reg(cpu, R3_REG_RDX, 4, (uint32_t)(int32_t)(num % den), pfx.has_rex);
                     } else if (size == 2) {
                         int32_t num = ((int32_t)(int16_t)cpu->gpr[R3_REG_RDX] << 16) | (uint16_t)cpu->gpr[R3_REG_RAX];
                         int32_t den = (int32_t)(int16_t)val;
-                        write_reg(cpu, R3_REG_RAX, 2, (uint16_t)(int16_t)(num / den), pfx.has_rex);
+                        int32_t q = num / den;
+                        if (q < INT16_MIN || q > INT16_MAX) goto raise_fpe;
+                        write_reg(cpu, R3_REG_RAX, 2, (uint16_t)(int16_t)q, pfx.has_rex);
                         write_reg(cpu, R3_REG_RDX, 2, (uint16_t)(int16_t)(num % den), pfx.has_rex);
                     } else {
                         int16_t num = (int16_t)(cpu->gpr[R3_REG_RAX] & 0xFFFFULL);
                         int16_t den = (int16_t)(int8_t)val;
-                        write_reg(cpu, R3_REG_RAX, 1, (uint8_t)(int8_t)(num / den), false);
+                        int16_t q = num / den;
+                        if (q < INT8_MIN || q > INT8_MAX) goto raise_fpe;
+                        write_reg(cpu, R3_REG_RAX, 1, (uint8_t)(int8_t)q, false);
                         cpu->gpr[R3_REG_RAX] = (cpu->gpr[R3_REG_RAX] & ~0xFF00ULL) | (((uint64_t)(uint8_t)(int8_t)(num % den)) << 8);
                     }
+                    return 0;
+                }
+                raise_fpe: {
+                    if (img->sig_lock_init) pthread_mutex_lock(&img->sig_lock);
+                    uint64_t h = img->sigactions[8].handler;
+                    if (img->sig_lock_init) pthread_mutex_unlock(&img->sig_lock);
+                    if (h > 1) {
+                        cpu->rip = start_rip;
+                        atomic_fetch_or(&cpu->pending_signals, (1ULL << 8));
+                        return 0;
+                    }
+                    cpu->halted = true;
+                    cpu->exit_code = 128 + 8;
                     return 0;
                 }
                 default:

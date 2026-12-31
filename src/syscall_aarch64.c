@@ -50,7 +50,7 @@ int64_t r3_syscall_aarch64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             case 29:  mapped = 16;  break; /* ioctl */
             case 48:  mapped = 269; break; /* faccessat */
             case 49:  mapped = 80;  break; /* chdir */
-            case 56:  mapped = 257; break; /* openat */
+            case 56:  return r3_sys_openat_arch(image, (int)ctx->args[0], ctx->args[1], (int)ctx->args[2], (int)ctx->args[3], true); /* openat */
             case 57:  mapped = 3;   break; /* close */
             case 59:  mapped = 293; break; /* pipe2 */
             case 61:  mapped = 217; break; /* getdents64 */

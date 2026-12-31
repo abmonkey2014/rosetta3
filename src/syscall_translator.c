@@ -83,7 +83,7 @@ int64_t r3_map_darwin_errno(int e) {
     }
 }
 
-int r3_translate_open_flags(int linux_flags) {
+int r3_translate_open_flags_arch(int linux_flags, bool is_aarch64) {
     int darwin_flags = 0;
     int acc = linux_flags & 3;
     if (acc == LINUX_O_WRONLY) darwin_flags |= O_WRONLY;
@@ -95,12 +95,50 @@ int r3_translate_open_flags(int linux_flags) {
     if (linux_flags & LINUX_O_TRUNC)     darwin_flags |= O_TRUNC;
     if (linux_flags & LINUX_O_APPEND)    darwin_flags |= O_APPEND;
     if (linux_flags & LINUX_O_NONBLOCK)  darwin_flags |= O_NONBLOCK;
-    if (linux_flags & LINUX_O_DIRECTORY) darwin_flags |= O_DIRECTORY;
     if (linux_flags & LINUX_O_CLOEXEC)   darwin_flags |= O_CLOEXEC;
+    int dir_bit      = is_aarch64 ? 0x4000 : LINUX_O_DIRECTORY;
+    int nofollow_bit = is_aarch64 ? 0x8000 : 0x20000;
+    if (linux_flags & dir_bit)           darwin_flags |= O_DIRECTORY;
+    if (linux_flags & nofollow_bit)      darwin_flags |= O_NOFOLLOW;
+#ifdef O_SYNC
+    if (linux_flags & (0x101000 /* O_SYNC / O_DSYNC */)) darwin_flags |= O_SYNC;
+#endif
 #ifdef _WIN32
     darwin_flags |= _O_BINARY;
 #endif
     return darwin_flags;
+}
+
+int r3_translate_open_flags(int linux_flags) {
+    return r3_translate_open_flags_arch(linux_flags, false);
+}
+
+int r3_translate_host_wait_status(int status) {
+#ifdef _WIN32
+    return status;
+#else
+    if (WIFEXITED(status)) return status;
+    int hsig = 0;
+    if (WIFSIGNALED(status)) hsig = WTERMSIG(status);
+    else if (WIFSTOPPED(status)) hsig = WSTOPSIG(status);
+    else return status;
+    int lsig = hsig;
+    switch (hsig) {
+        case SIGBUS:  lsig = 7;  break;
+        case SIGUSR1: lsig = 10; break;
+        case SIGUSR2: lsig = 12; break;
+        case SIGCHLD: lsig = 17; break;
+        case SIGCONT: lsig = 18; break;
+        case SIGSTOP: lsig = 19; break;
+        case SIGTSTP: lsig = 20; break;
+        case SIGURG:  lsig = 23; break;
+        case SIGIO:   lsig = 29; break;
+        case SIGSYS:  lsig = 31; break;
+        default: break;
+    }
+    if (WIFSIGNALED(status)) return (lsig & 0x7f) | (status & 0x80);
+    return (lsig << 8) | 0x7f;
+#endif
 }
 
 bool r3_copy_guest_cstr(R3_GuestImage *image, uint64_t addr, char *dst, size_t max_len) {

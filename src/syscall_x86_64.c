@@ -387,7 +387,7 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             pid_t p = waitpid((pid_t)(int)ctx->args[0], &status, (int)ctx->args[2]);
             if (p < 0) { ret = r3_map_darwin_errno(errno); break; }
             if (ctx->args[1] != 0) {
-                r3_mem_write_u32(image, ctx->args[1], (uint32_t)status);
+                r3_mem_write_u32(image, ctx->args[1], (uint32_t)r3_translate_host_wait_status(status));
             }
             ret = (int64_t)p;
             break;
@@ -491,25 +491,39 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
         }
         case 82: /* rename */
         case 264: /* renameat */ {
+            int olddir = (ctx->number == 264) ? (int)ctx->args[0] : -100;
             uint64_t old_va = (ctx->number == 82) ? ctx->args[0] : ctx->args[1];
+            int newdir = (ctx->number == 264) ? (int)ctx->args[2] : -100;
             uint64_t new_va = (ctx->number == 82) ? ctx->args[1] : ctx->args[3];
             char rold[1024], rnew[1024], pold[1024], pnew[1024];
             if (!r3_copy_guest_cstr(image, old_va, rold, sizeof(rold)) ||
                 !r3_copy_guest_cstr(image, new_va, rnew, sizeof(rnew))) { ret = -EFAULT; break; }
             r3_resolve_guest_path(image, rold, pold, sizeof(pold));
             r3_resolve_guest_path(image, rnew, pnew, sizeof(pnew));
+#ifdef _WIN32
+            (void)olddir; (void)newdir;
             ret = rename(pold, pnew) < 0 ? r3_map_darwin_errno(errno) : 0;
+#else
+            int rc = renameat(olddir == -100 ? AT_FDCWD : olddir, pold,
+                              newdir == -100 ? AT_FDCWD : newdir, pnew);
+            ret = rc < 0 ? r3_map_darwin_errno(errno) : 0;
+#endif
             break;
         }
         case 83: /* mkdir */
         case 258: /* mkdirat */ {
+            int dirfd = (ctx->number == 258) ? (int)ctx->args[0] : -100;
             uint64_t pva = (ctx->number == 83) ? ctx->args[0] : ctx->args[1];
             mode_t mode = (mode_t)((ctx->number == 83) ? ctx->args[1] : ctx->args[2]);
-            (void)mode;
             char raw[1024], path[1024];
             if (!r3_copy_guest_cstr(image, pva, raw, sizeof(raw))) { ret = -EFAULT; break; }
             r3_resolve_guest_path(image, raw, path, sizeof(path));
+#ifdef _WIN32
+            (void)dirfd; (void)mode;
             ret = mkdir(path, mode) < 0 ? r3_map_darwin_errno(errno) : 0;
+#else
+            ret = mkdirat(dirfd == -100 ? AT_FDCWD : dirfd, path, mode) < 0 ? r3_map_darwin_errno(errno) : 0;
+#endif
             break;
         }
         case 84: /* rmdir */ {
@@ -521,12 +535,19 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
         }
         case 87: /* unlink */
         case 263: /* unlinkat */ {
+            int dirfd = (ctx->number == 263) ? (int)ctx->args[0] : -100;
             uint64_t pva = (ctx->number == 87) ? ctx->args[0] : ctx->args[1];
             int flags = (ctx->number == 263) ? (int)ctx->args[2] : 0;
             char raw[1024], path[1024];
             if (!r3_copy_guest_cstr(image, pva, raw, sizeof(raw))) { ret = -EFAULT; break; }
             r3_resolve_guest_path(image, raw, path, sizeof(path));
+#ifdef _WIN32
+            (void)dirfd;
             int rc = (flags & 0x200 /* AT_REMOVEDIR */) ? rmdir(path) : unlink(path);
+#else
+            int hflags = (flags & 0x200 /* AT_REMOVEDIR */) ? AT_REMOVEDIR : 0;
+            int rc = unlinkat(dirfd == -100 ? AT_FDCWD : dirfd, path, hflags);
+#endif
             ret = rc < 0 ? r3_map_darwin_errno(errno) : 0;
             break;
         }
@@ -536,23 +557,30 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             ret = -LINUX_ENOSYS;
 #else
             uint64_t tva = ctx->args[0];
+            int dirfd = (ctx->number == 266) ? (int)ctx->args[1] : -100;
             uint64_t lva = (ctx->number == 88) ? ctx->args[1] : ctx->args[2];
             char tgt[1024], rlnk[1024], plnk[1024];
             if (!r3_copy_guest_cstr(image, tva, tgt, sizeof(tgt)) ||
                 !r3_copy_guest_cstr(image, lva, rlnk, sizeof(rlnk))) { ret = -EFAULT; break; }
             r3_resolve_guest_path(image, rlnk, plnk, sizeof(plnk));
-            ret = symlink(tgt, plnk) < 0 ? r3_map_darwin_errno(errno) : 0;
+            ret = symlinkat(tgt, dirfd == -100 ? AT_FDCWD : dirfd, plnk) < 0 ? r3_map_darwin_errno(errno) : 0;
 #endif
             break;
         }
         case 90: /* chmod */
         case 268: /* fchmodat */ {
+            int dirfd = (ctx->number == 268) ? (int)ctx->args[0] : -100;
             uint64_t pva = (ctx->number == 90) ? ctx->args[0] : ctx->args[1];
             mode_t mode = (mode_t)((ctx->number == 90) ? ctx->args[1] : ctx->args[2]);
             char raw[1024], path[1024];
             if (!r3_copy_guest_cstr(image, pva, raw, sizeof(raw))) { ret = -EFAULT; break; }
             r3_resolve_guest_path(image, raw, path, sizeof(path));
+#ifdef _WIN32
+            (void)dirfd;
             ret = chmod(path, mode) < 0 ? r3_map_darwin_errno(errno) : 0;
+#else
+            ret = fchmodat(dirfd == -100 ? AT_FDCWD : dirfd, path, mode, 0) < 0 ? r3_map_darwin_errno(errno) : 0;
+#endif
             break;
         }
         case 91: /* fchmod */
@@ -563,11 +591,45 @@ int64_t r3_syscall_x86_64(R3_GuestImage *image, R3_SyscallContext *ctx) {
 #endif
             break;
         case 92: /* chown */
-        case 93: /* fchown */
-        case 94: /* lchown */
-        case 260: /* fchownat */
+        case 94: /* lchown */ {
+#ifdef _WIN32
             ret = 0;
+#else
+            char raw[1024], path[1024];
+            if (!r3_copy_guest_cstr(image, ctx->args[0], raw, sizeof(raw))) { ret = -EFAULT; break; }
+            r3_resolve_guest_path(image, raw, path, sizeof(path));
+            uid_t uid = (uid_t)(int32_t)ctx->args[1];
+            gid_t gid = (gid_t)(int32_t)ctx->args[2];
+            int rc = (ctx->number == 94) ? lchown(path, uid, gid) : chown(path, uid, gid);
+            ret = rc < 0 ? r3_map_darwin_errno(errno) : 0;
+#endif
             break;
+        }
+        case 93: /* fchown */
+#ifdef _WIN32
+            ret = 0;
+#else
+            ret = fchown((int)ctx->args[0], (uid_t)(int32_t)ctx->args[1], (gid_t)(int32_t)ctx->args[2]) < 0
+                ? r3_map_darwin_errno(errno) : 0;
+#endif
+            break;
+        case 260: /* fchownat */ {
+#ifdef _WIN32
+            ret = 0;
+#else
+            int dirfd = (int)ctx->args[0];
+            char raw[1024], path[1024];
+            if (!r3_copy_guest_cstr(image, ctx->args[1], raw, sizeof(raw))) { ret = -EFAULT; break; }
+            r3_resolve_guest_path(image, raw, path, sizeof(path));
+            uid_t uid = (uid_t)(int32_t)ctx->args[2];
+            gid_t gid = (gid_t)(int32_t)ctx->args[3];
+            int lflags = (int)ctx->args[4];
+            int hflags = (lflags & 0x100 /* AT_SYMLINK_NOFOLLOW */) ? AT_SYMLINK_NOFOLLOW : 0;
+            ret = fchownat(dirfd == -100 ? AT_FDCWD : dirfd, path, uid, gid, hflags) < 0
+                ? r3_map_darwin_errno(errno) : 0;
+#endif
+            break;
+        }
         case 62: /* kill */ {
             int lsig = (int)ctx->args[1];
             if (lsig < 0 || lsig > 64) { ret = -LINUX_EINVAL; break; }

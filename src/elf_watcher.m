@@ -54,7 +54,9 @@ int main(int argc, const char *argv[]) {
                 [watchDirs addObject:@(argv[i])];
             }
         } else {
-            NSArray<NSString *> *defaults = @[ home ];
+            NSArray<NSString *> *defaults = @[
+                [home stringByAppendingPathComponent:@"Downloads"]
+            ];
             NSFileManager *fm = [NSFileManager defaultManager];
             for (NSString *dir in defaults) {
                 if ([fm fileExistsAtPath:dir]) {

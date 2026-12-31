@@ -118,19 +118,28 @@ static int munmap_unlocked(R3_GuestImage *image, uint64_t start, uint64_t end) {
         uint64_t seg_end = seg.vaddr + seg.size;
         if (seg.vaddr < start && seg_end > end) {
             uint64_t tail_sz = seg_end - end;
-            uint8_t *tail_mem = malloc((size_t)tail_sz);
-            if (!tail_mem) {
-                for (size_t k = 0; k < split_count; k++) free(splits[k].host_mem);
-                free(splits);
-                return -ENOMEM;
+            uint8_t *tail_mem = NULL;
+            if (seg.is_host_mmap) {
+                tail_mem = seg.host_mem + (end - seg.vaddr);
+            } else {
+                tail_mem = malloc((size_t)tail_sz);
+                if (!tail_mem) {
+                    for (size_t k = 0; k < split_count; k++) {
+                        if (!splits[k].is_host_mmap) free(splits[k].host_mem);
+                    }
+                    free(splits);
+                    return -ENOMEM;
+                }
+                memcpy(tail_mem, seg.host_mem + (end - seg.vaddr), (size_t)tail_sz);
             }
-            memcpy(tail_mem, seg.host_mem + (end - seg.vaddr), (size_t)tail_sz);
             if (split_count == split_cap) {
                 size_t new_cap = split_cap == 0 ? 8 : split_cap * 2;
                 R3_Segment *grown = realloc(splits, new_cap * sizeof(R3_Segment));
                 if (!grown) {
-                    free(tail_mem);
-                    for (size_t k = 0; k < split_count; k++) free(splits[k].host_mem);
+                    if (!seg.is_host_mmap) free(tail_mem);
+                    for (size_t k = 0; k < split_count; k++) {
+                        if (!splits[k].is_host_mmap) free(splits[k].host_mem);
+                    }
                     free(splits);
                     return -ENOMEM;
                 }
@@ -138,7 +147,7 @@ static int munmap_unlocked(R3_GuestImage *image, uint64_t start, uint64_t end) {
                 split_cap = new_cap;
             }
             splits[split_count++] = (R3_Segment){
-                .vaddr = end, .size = tail_sz, .flags = seg.flags, .host_mem = tail_mem
+                .vaddr = end, .size = tail_sz, .flags = seg.flags, .host_mem = tail_mem, .is_host_mmap = seg.is_host_mmap
             };
         }
     }
@@ -148,7 +157,9 @@ static int munmap_unlocked(R3_GuestImage *image, uint64_t start, uint64_t end) {
         while (new_cap < orig_count + split_count) new_cap *= 2;
         R3_Segment *grown = realloc(image->segments, new_cap * sizeof(R3_Segment));
         if (!grown) {
-            for (size_t k = 0; k < split_count; k++) free(splits[k].host_mem);
+            for (size_t k = 0; k < split_count; k++) {
+                if (!splits[k].is_host_mmap) free(splits[k].host_mem);
+            }
             free(splits);
             return -ENOMEM;
         }
@@ -176,17 +187,32 @@ static int munmap_unlocked(R3_GuestImage *image, uint64_t start, uint64_t end) {
             continue;
         }
         if (seg.vaddr < start && seg_end > end) {
+#ifndef _WIN32
+            if (seg.is_host_mmap) munmap(seg.host_mem + (start - seg.vaddr), (size_t)(end - start));
+#endif
             seg.size = start - seg.vaddr;
             image->segments[out_i++] = seg;
             continue;
         }
         if (seg.vaddr < start) {
+#ifndef _WIN32
+            if (seg.is_host_mmap) munmap(seg.host_mem + (start - seg.vaddr), (size_t)(seg_end - start));
+#endif
             seg.size = start - seg.vaddr;
             image->segments[out_i++] = seg;
         } else {
             uint64_t trim = end - seg.vaddr;
             uint64_t rem = seg_end - end;
+#ifndef _WIN32
+            if (seg.is_host_mmap) {
+                munmap(seg.host_mem, (size_t)trim);
+                seg.host_mem += trim;
+            } else {
+                memmove(seg.host_mem, seg.host_mem + trim, (size_t)rem);
+            }
+#else
             memmove(seg.host_mem, seg.host_mem + trim, (size_t)rem);
+#endif
             seg.vaddr = end;
             seg.size = rem;
             image->segments[out_i++] = seg;
@@ -261,6 +287,37 @@ int r3_mem_mprotect(R3_GuestImage *image, uint64_t vaddr, size_t size, uint32_t 
         uint64_t cov_s = seg_vaddr > start ? seg_vaddr : start;
         uint64_t cov_e = seg_end < end ? seg_end : end;
         uint64_t cov_sz = cov_e - cov_s;
+        if (image->segments[i].is_host_mmap) {
+            /* Split descriptor pointers into the live host mmap without copying or memmove */
+            uint8_t *base_ptr = image->segments[i].host_mem;
+            size_t extra = (seg_vaddr < cov_s && seg_end > cov_e) ? 2 : 1;
+            if (image->segment_count + extra > image->segment_capacity) {
+                size_t new_cap = image->segment_capacity == 0 ? 32 : image->segment_capacity * 2;
+                while (new_cap < image->segment_count + extra) new_cap *= 2;
+                R3_Segment *grown = realloc(image->segments, new_cap * sizeof(R3_Segment));
+                if (!grown) { rc = -ENOMEM; break; }
+                image->segments = grown;
+                image->segment_capacity = new_cap;
+            }
+            image->segments[image->segment_count++] = (R3_Segment){
+                .vaddr = cov_s, .size = cov_sz, .flags = flags,
+                .host_mem = base_ptr + (cov_s - seg_vaddr), .is_host_mmap = true
+            };
+            if (seg_vaddr < cov_s && seg_end > cov_e) {
+                image->segments[image->segment_count++] = (R3_Segment){
+                    .vaddr = cov_e, .size = seg_end - cov_e, .flags = old_flags,
+                    .host_mem = base_ptr + (cov_e - seg_vaddr), .is_host_mmap = true
+                };
+                image->segments[i].size = cov_s - seg_vaddr;
+            } else if (seg_vaddr < cov_s) {
+                image->segments[i].size = cov_s - seg_vaddr;
+            } else {
+                image->segments[i].host_mem = base_ptr + cov_sz;
+                image->segments[i].vaddr = cov_e;
+                image->segments[i].size = seg_end - cov_e;
+            }
+            continue;
+        }
         uint8_t *cov_mem = NULL;
         if (add_segment_unlocked(image, cov_s, cov_sz, flags, &cov_mem) != 0 || !cov_mem) {
             rc = -ENOMEM;
@@ -374,24 +431,45 @@ uint8_t *r3_mem_translate(R3_GuestImage *image, uint64_t vaddr, size_t len, bool
     return result;
 }
 
-/* Chunk-aware guest memory read: handles reads spanning adjacent MAP_FIXED sub-segments. */
+/* Chunk-aware guest memory read: holds mem_lock across memcpy to prevent UAF races. */
 bool r3_mem_read(R3_GuestImage *image, uint64_t vaddr, void *dst, size_t len) {
     if (!image) return false;
     if (len == 0) return true;
     if (image->is_32bit) vaddr &= 0xFFFFFFFFULL;
+    if (vaddr + len < vaddr) return false;
 
-    /* Fast path: entire range sits inside the newest matching segment */
-    uint8_t *fast = r3_mem_translate(image, vaddr, len, false);
-    if (fast) {
-        memcpy(dst, fast, len);
-        return true;
+    if (image->lock_initialized) pthread_rwlock_rdlock(&image->mem_lock);
+    size_t hint = atomic_load_explicit(&image->last_seg_hint, memory_order_relaxed);
+    if (hint < image->segment_count) {
+        R3_Segment *hseg = &image->segments[hint];
+        if (vaddr >= hseg->vaddr && vaddr + len <= hseg->vaddr + hseg->size) {
+            if (!(hseg->flags & (PF_R | PF_X))) {
+                if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
+                return false;
+            }
+            memcpy(dst, hseg->host_mem + (vaddr - hseg->vaddr), len);
+            if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
+            return true;
+        }
+    }
+    for (size_t idx = image->segment_count; idx > 0; idx--) {
+        R3_Segment *seg = &image->segments[idx - 1];
+        if (vaddr >= seg->vaddr && vaddr + len <= seg->vaddr + seg->size) {
+            atomic_store_explicit(&image->last_seg_hint, idx - 1, memory_order_relaxed);
+            if (!(seg->flags & (PF_R | PF_X))) {
+                if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
+                return false;
+            }
+            memcpy(dst, seg->host_mem + (vaddr - seg->vaddr), len);
+            if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
+            return true;
+        }
     }
 
-    /* Slow path: walk chunk-by-chunk across adjacent segments */
+    /* Slow path: walk chunk-by-chunk across adjacent segments while holding rdlock */
     uint8_t *out = (uint8_t *)dst;
     size_t rem = len;
     uint64_t cur = vaddr;
-    if (image->lock_initialized) pthread_rwlock_rdlock(&image->mem_lock);
     while (rem > 0) {
         R3_Segment *hit = NULL;
         for (size_t idx = image->segment_count; idx > 0; idx--) {
@@ -770,6 +848,22 @@ static bool validate_pt_load(uint64_t offset, uint64_t filesz, uint64_t memsz, s
     return filesz <= (uint64_t)(file_sz - offset);
 }
 
+static bool validate_vaddr_range(uint64_t base, uint64_t vaddr, uint64_t memsz,
+                                 uint64_t *out_seg_va, uint64_t *out_ps, uint64_t *out_pe) {
+    if (vaddr > UINT64_MAX - base) return false;
+    uint64_t seg_va = base + vaddr;
+    if (memsz > UINT64_MAX - seg_va) return false;
+    uint64_t end_va = seg_va + memsz;
+    if (end_va > UINT64_MAX - (R3_PAGE_SIZE - 1)) return false;
+    uint64_t ps = align_down(seg_va, R3_PAGE_SIZE);
+    uint64_t pe = align_up(end_va, R3_PAGE_SIZE);
+    if (pe < ps || (pe - ps) > SIZE_MAX) return false;
+    *out_seg_va = seg_va;
+    *out_ps = ps;
+    *out_pe = pe;
+    return true;
+}
+
 static void select_sysroot_for_interp(R3_GuestImage *image) {
     const char *candidates[4];
     int n = 0;
@@ -845,9 +939,8 @@ static void load_dynamic_interpreter(R3_GuestImage *out_image) {
             memcpy(&lph, lbuf + leh32.e_phoff + (size_t)i * leh32.e_phentsize, sizeof(lph));
             if (lph.p_type != PT_LOAD) continue;
             if (!validate_pt_load(lph.p_offset, lph.p_filesz, lph.p_memsz, lsz)) continue;
-            uint64_t va = ibase + lph.p_vaddr;
-            uint64_t ps = align_down(va, R3_PAGE_SIZE);
-            uint64_t pe = align_up(va + lph.p_memsz, R3_PAGE_SIZE);
+            uint64_t va = 0, ps = 0, pe = 0;
+            if (!validate_vaddr_range(ibase, lph.p_vaddr, lph.p_memsz, &va, &ps, &pe)) continue;
             uint8_t *hmem = NULL;
             if (add_segment(out_image, ps, pe - ps, lph.p_flags | PF_W, &hmem) == 0 && lph.p_filesz > 0) {
                 memcpy(hmem + (va - ps), lbuf + lph.p_offset, (size_t)lph.p_filesz);
@@ -868,9 +961,8 @@ static void load_dynamic_interpreter(R3_GuestImage *out_image) {
             memcpy(&lph, lbuf + leh.e_phoff + (size_t)i * leh.e_phentsize, sizeof(lph));
             if (lph.p_type != PT_LOAD) continue;
             if (!validate_pt_load(lph.p_offset, lph.p_filesz, lph.p_memsz, lsz)) continue;
-            uint64_t va = ibase + lph.p_vaddr;
-            uint64_t ps = align_down(va, R3_PAGE_SIZE);
-            uint64_t pe = align_up(va + lph.p_memsz, R3_PAGE_SIZE);
+            uint64_t va = 0, ps = 0, pe = 0;
+            if (!validate_vaddr_range(ibase, lph.p_vaddr, lph.p_memsz, &va, &ps, &pe)) continue;
             uint8_t *hmem = NULL;
             if (add_segment(out_image, ps, pe - ps, lph.p_flags | PF_W, &hmem) == 0 && lph.p_filesz > 0) {
                 memcpy(hmem + (va - ps), lbuf + lph.p_offset, (size_t)lph.p_filesz);
@@ -1095,9 +1187,14 @@ int r3_elf_load(const char *path,
             return -ENOEXEC;
         }
 
-        uint64_t seg_vaddr = out_image->base_addr + ph->p_vaddr;
-        uint64_t page_start = align_down(seg_vaddr, R3_PAGE_SIZE);
-        uint64_t page_end = align_up(seg_vaddr + ph->p_memsz, R3_PAGE_SIZE);
+        uint64_t seg_vaddr = 0, page_start = 0, page_end = 0;
+        if (!validate_vaddr_range(out_image->base_addr, ph->p_vaddr, ph->p_memsz,
+                                  &seg_vaddr, &page_start, &page_end)) {
+            free(file_buf);
+            r3_elf_free(out_image);
+            set_err(err_buf, err_buf_size, "Invalid PT_LOAD virtual address range (overflow)");
+            return -ENOEXEC;
+        }
         uint64_t map_size = page_end - page_start;
 
         uint8_t *host_mem = NULL;
