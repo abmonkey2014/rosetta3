@@ -48,8 +48,14 @@ int64_t r3_syscall_aarch64(R3_GuestImage *image, R3_SyscallContext *ctx) {
             case 24:  mapped = 292; break; /* dup3 */
             case 25:  mapped = 72;  break; /* fcntl */
             case 29:  mapped = 16;  break; /* ioctl */
+            case 34:  mapped = 258; break; /* mkdirat */
+            case 35:  mapped = 263; break; /* unlinkat */
+            case 36:  mapped = 266; break; /* symlinkat */
+            case 38:  mapped = 264; break; /* renameat */
             case 48:  mapped = 269; break; /* faccessat */
             case 49:  mapped = 80;  break; /* chdir */
+            case 53:  mapped = 268; break; /* fchmodat */
+            case 54:  mapped = 260; break; /* fchownat */
             case 56:  return r3_sys_openat_arch(image, (int)ctx->args[0], ctx->args[1], (int)ctx->args[2], (int)ctx->args[3], true); /* openat */
             case 57:  mapped = 3;   break; /* close */
             case 59:  mapped = 293; break; /* pipe2 */

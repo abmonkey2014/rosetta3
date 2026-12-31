@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
-    <title>Rosetta3 2.00</title>
+    <title>Rosetta3 2.01</title>
     <organization>org.rosetta3</organization>
     <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
     <license file="LICENSE"/>
@@ -14,5 +14,5 @@
     <choice id="org.rosetta3.pkg" visible="false">
         <pkg-ref id="org.rosetta3.pkg"/>
     </choice>
-    <pkg-ref id="org.rosetta3.pkg" version="2.00" onConclusion="none">rosetta3-component.pkg</pkg-ref>
+    <pkg-ref id="org.rosetta3.pkg" version="2.01" onConclusion="none">rosetta3-component.pkg</pkg-ref>
 </installer-gui-script>

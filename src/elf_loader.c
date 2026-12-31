@@ -87,7 +87,7 @@ static int add_segment_unlocked(R3_GuestImage *image,
     seg->size = size;
     seg->flags = flags;
     seg->host_mem = mem;
-    seg->is_host_mmap = false;
+    seg->host_mmap = NULL;
 
     if (out_host_mem) {
         *out_host_mem = mem;
@@ -106,6 +106,21 @@ static int add_segment(R3_GuestImage *image,
     return rc;
 }
 
+static void release_segment_backing(R3_Segment *seg) {
+    if (seg->host_mmap) {
+        if (atomic_fetch_sub(&seg->host_mmap->refcnt, 1) == 1) {
+#ifndef _WIN32
+            munmap(seg->host_mmap->base, seg->host_mmap->len);
+#endif
+            free(seg->host_mmap);
+        }
+        seg->host_mmap = NULL;
+    } else {
+        free(seg->host_mem);
+    }
+    seg->host_mem = NULL;
+}
+
 static int munmap_unlocked(R3_GuestImage *image, uint64_t start, uint64_t end) {
     size_t orig_count = image->segment_count;
     R3_Segment *splits = NULL;
@@ -119,14 +134,12 @@ static int munmap_unlocked(R3_GuestImage *image, uint64_t start, uint64_t end) {
         if (seg.vaddr < start && seg_end > end) {
             uint64_t tail_sz = seg_end - end;
             uint8_t *tail_mem = NULL;
-            if (seg.is_host_mmap) {
+            if (seg.host_mmap) {
                 tail_mem = seg.host_mem + (end - seg.vaddr);
             } else {
                 tail_mem = malloc((size_t)tail_sz);
                 if (!tail_mem) {
-                    for (size_t k = 0; k < split_count; k++) {
-                        if (!splits[k].is_host_mmap) free(splits[k].host_mem);
-                    }
+                    for (size_t k = 0; k < split_count; k++) release_segment_backing(&splits[k]);
                     free(splits);
                     return -ENOMEM;
                 }
@@ -136,18 +149,17 @@ static int munmap_unlocked(R3_GuestImage *image, uint64_t start, uint64_t end) {
                 size_t new_cap = split_cap == 0 ? 8 : split_cap * 2;
                 R3_Segment *grown = realloc(splits, new_cap * sizeof(R3_Segment));
                 if (!grown) {
-                    if (!seg.is_host_mmap) free(tail_mem);
-                    for (size_t k = 0; k < split_count; k++) {
-                        if (!splits[k].is_host_mmap) free(splits[k].host_mem);
-                    }
+                    if (!seg.host_mmap) free(tail_mem);
+                    for (size_t k = 0; k < split_count; k++) release_segment_backing(&splits[k]);
                     free(splits);
                     return -ENOMEM;
                 }
                 splits = grown;
                 split_cap = new_cap;
             }
+            if (seg.host_mmap) atomic_fetch_add(&seg.host_mmap->refcnt, 1);
             splits[split_count++] = (R3_Segment){
-                .vaddr = end, .size = tail_sz, .flags = seg.flags, .host_mem = tail_mem, .is_host_mmap = seg.is_host_mmap
+                .vaddr = end, .size = tail_sz, .flags = seg.flags, .host_mem = tail_mem, .host_mmap = seg.host_mmap
             };
         }
     }
@@ -157,9 +169,7 @@ static int munmap_unlocked(R3_GuestImage *image, uint64_t start, uint64_t end) {
         while (new_cap < orig_count + split_count) new_cap *= 2;
         R3_Segment *grown = realloc(image->segments, new_cap * sizeof(R3_Segment));
         if (!grown) {
-            for (size_t k = 0; k < split_count; k++) {
-                if (!splits[k].is_host_mmap) free(splits[k].host_mem);
-            }
+            for (size_t k = 0; k < split_count; k++) release_segment_backing(&splits[k]);
             free(splits);
             return -ENOMEM;
         }
@@ -178,41 +188,25 @@ static int munmap_unlocked(R3_GuestImage *image, uint64_t start, uint64_t end) {
         }
         if (seg.flags & PF_X) touched_exec = true;
         if (seg.vaddr >= start && seg_end <= end) {
-#ifndef _WIN32
-            if (seg.is_host_mmap) munmap(seg.host_mem, (size_t)seg.size);
-            else free(seg.host_mem);
-#else
-            free(seg.host_mem);
-#endif
+            release_segment_backing(&seg);
             continue;
         }
         if (seg.vaddr < start && seg_end > end) {
-#ifndef _WIN32
-            if (seg.is_host_mmap) munmap(seg.host_mem + (start - seg.vaddr), (size_t)(end - start));
-#endif
             seg.size = start - seg.vaddr;
             image->segments[out_i++] = seg;
             continue;
         }
         if (seg.vaddr < start) {
-#ifndef _WIN32
-            if (seg.is_host_mmap) munmap(seg.host_mem + (start - seg.vaddr), (size_t)(seg_end - start));
-#endif
             seg.size = start - seg.vaddr;
             image->segments[out_i++] = seg;
         } else {
             uint64_t trim = end - seg.vaddr;
             uint64_t rem = seg_end - end;
-#ifndef _WIN32
-            if (seg.is_host_mmap) {
-                munmap(seg.host_mem, (size_t)trim);
+            if (seg.host_mmap) {
                 seg.host_mem += trim;
             } else {
                 memmove(seg.host_mem, seg.host_mem + trim, (size_t)rem);
             }
-#else
-            memmove(seg.host_mem, seg.host_mem + trim, (size_t)rem);
-#endif
             seg.vaddr = end;
             seg.size = rem;
             image->segments[out_i++] = seg;
@@ -287,9 +281,10 @@ int r3_mem_mprotect(R3_GuestImage *image, uint64_t vaddr, size_t size, uint32_t 
         uint64_t cov_s = seg_vaddr > start ? seg_vaddr : start;
         uint64_t cov_e = seg_end < end ? seg_end : end;
         uint64_t cov_sz = cov_e - cov_s;
-        if (image->segments[i].is_host_mmap) {
-            /* Split descriptor pointers into the live host mmap without copying or memmove */
+        if (image->segments[i].host_mmap) {
+            /* Split descriptor pointers into the live refcounted host mmap without copying or memmove */
             uint8_t *base_ptr = image->segments[i].host_mem;
+            R3_HostMmap *hm = image->segments[i].host_mmap;
             size_t extra = (seg_vaddr < cov_s && seg_end > cov_e) ? 2 : 1;
             if (image->segment_count + extra > image->segment_capacity) {
                 size_t new_cap = image->segment_capacity == 0 ? 32 : image->segment_capacity * 2;
@@ -299,14 +294,16 @@ int r3_mem_mprotect(R3_GuestImage *image, uint64_t vaddr, size_t size, uint32_t 
                 image->segments = grown;
                 image->segment_capacity = new_cap;
             }
+            atomic_fetch_add(&hm->refcnt, 1);
             image->segments[image->segment_count++] = (R3_Segment){
                 .vaddr = cov_s, .size = cov_sz, .flags = flags,
-                .host_mem = base_ptr + (cov_s - seg_vaddr), .is_host_mmap = true
+                .host_mem = base_ptr + (cov_s - seg_vaddr), .host_mmap = hm
             };
             if (seg_vaddr < cov_s && seg_end > cov_e) {
+                atomic_fetch_add(&hm->refcnt, 1);
                 image->segments[image->segment_count++] = (R3_Segment){
                     .vaddr = cov_e, .size = seg_end - cov_e, .flags = old_flags,
-                    .host_mem = base_ptr + (cov_e - seg_vaddr), .is_host_mmap = true
+                    .host_mem = base_ptr + (cov_e - seg_vaddr), .host_mmap = hm
                 };
                 image->segments[i].size = cov_s - seg_vaddr;
             } else if (seg_vaddr < cov_s) {
@@ -371,6 +368,14 @@ int r3_mem_map_shared_fd(R3_GuestImage *image, uint64_t vaddr, size_t size, uint
     int hprot = PROT_READ | ((flags & PF_W) ? PROT_WRITE : 0);
     void *hptr = mmap(NULL, (size_t)aligned_sz, hprot, MAP_SHARED, fd, offset);
     if (hptr == MAP_FAILED) return -errno;
+    R3_HostMmap *hm = malloc(sizeof(R3_HostMmap));
+    if (!hm) {
+        munmap(hptr, (size_t)aligned_sz);
+        return -ENOMEM;
+    }
+    hm->base = (uint8_t *)hptr;
+    hm->len = (size_t)aligned_sz;
+    atomic_init(&hm->refcnt, 1);
     if (image->lock_initialized) pthread_rwlock_wrlock(&image->mem_lock);
     uint64_t addr = vaddr ? vaddr : image->mmap_cursor;
     if (vaddr) munmap_unlocked(image, addr, addr + aligned_sz);
@@ -380,13 +385,14 @@ int r3_mem_map_shared_fd(R3_GuestImage *image, uint64_t vaddr, size_t size, uint
         if (!grown) {
             if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
             munmap(hptr, (size_t)aligned_sz);
+            free(hm);
             return -ENOMEM;
         }
         image->segments = grown;
         image->segment_capacity = new_cap;
     }
     image->segments[image->segment_count++] = (R3_Segment){
-        .vaddr = addr, .size = aligned_sz, .flags = flags, .host_mem = (uint8_t *)hptr, .is_host_mmap = true
+        .vaddr = addr, .size = aligned_sz, .flags = flags, .host_mem = (uint8_t *)hptr, .host_mmap = hm
     };
     if (!vaddr) image->mmap_cursor += aligned_sz;
     if (image->lock_initialized) pthread_rwlock_unlock(&image->mem_lock);
@@ -1276,12 +1282,7 @@ void r3_elf_free(R3_GuestImage *image) {
         image->sig_lock_init = false;
     }
     for (size_t i = 0; i < image->segment_count; i++) {
-#ifndef _WIN32
-        if (image->segments[i].is_host_mmap) munmap(image->segments[i].host_mem, (size_t)image->segments[i].size);
-        else free(image->segments[i].host_mem);
-#else
-        free(image->segments[i].host_mem);
-#endif
+        release_segment_backing(&image->segments[i]);
     }
     free(image->segments);
     free(image->phdrs);

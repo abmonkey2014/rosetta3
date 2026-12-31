@@ -66,9 +66,9 @@ test-hook: $(BIN) $(HOOK_DYLIB) $(HOOK_TEST) $(TEST_GEN)
 	@echo "=== Raw execve() WITHOUT hook (expected failure: Exec format error) ==="
 	-$(HOOK_TEST) $(BUILD_DIR)/hello_x86_64.elf
 	@echo "=== Raw execve() WITH librosetta3_hook.dylib (transparent ELF interception) ==="
-	@ROSETTA3_HOOK_TRACE=1 ROSETTA3_BIN=$(CURDIR)/$(BIN) DYLD_INSERT_LIBRARIES=$(CURDIR)/$(HOOK_DYLIB) $(HOOK_TEST) $(BUILD_DIR)/hello_x86_64.elf | tee /dev/stderr | grep -q "Hello from an x86_64 Linux ELF binary"
+	@out=$$(ROSETTA3_HOOK_TRACE=1 ROSETTA3_BIN=$(CURDIR)/$(BIN) DYLD_INSERT_LIBRARIES=$(CURDIR)/$(HOOK_DYLIB) $(HOOK_TEST) $(BUILD_DIR)/hello_x86_64.elf) && printf '%s\n' "$$out" && printf '%s\n' "$$out" | grep -q "Hello from an x86_64 Linux ELF binary"
 	@echo "=== Raw execve() to normal Mach-O (/bin/echo) WITH hook (pass-through) ==="
-	@ROSETTA3_HOOK_TRACE=1 ROSETTA3_BIN=$(CURDIR)/$(BIN) DYLD_INSERT_LIBRARIES=$(CURDIR)/$(HOOK_DYLIB) $(HOOK_TEST) /bin/echo "Normal macOS binary passed straight through!" | grep -q "Normal macOS binary passed straight through!"
+	@out=$$(ROSETTA3_HOOK_TRACE=1 ROSETTA3_BIN=$(CURDIR)/$(BIN) DYLD_INSERT_LIBRARIES=$(CURDIR)/$(HOOK_DYLIB) $(HOOK_TEST) /bin/echo "Normal macOS binary passed straight through!") && printf '%s\n' "$$out" && printf '%s\n' "$$out" | grep -q "Normal macOS binary passed straight through!"
 
 app: $(BIN)
 	@mkdir -p $(BUILD_DIR)/Rosetta3.app/Contents/MacOS
@@ -81,7 +81,7 @@ app: $(BIN)
 		'  <key>CFBundleIdentifier</key><string>org.rosetta3.elf-runner</string>' \
 		'  <key>CFBundleName</key><string>Rosetta3</string>' \
 		'  <key>CFBundlePackageType</key><string>APPL</string>' \
-		'  <key>CFBundleShortVersionString</key><string>2.00</string>' \
+		'  <key>CFBundleShortVersionString</key><string>2.01</string>' \
 		'  <key>CFBundleDocumentTypes</key><array><dict>' \
 		'    <key>CFBundleTypeName</key><string>Linux ELF Binary</string>' \
 		'    <key>CFBundleTypeRole</key><string>Viewer</string>' \
@@ -114,7 +114,8 @@ install: app $(HOOK_DYLIB) $(WATCHER) $(R2_HELPER)
 		'  <key>KeepAlive</key><false/>' \
 		'  <key>StandardErrorPath</key><string>'"$$HOME"'/Library/Logs/rosetta3-watcher.log</string>' \
 		'</dict></plist>' > "$$HOME/Library/LaunchAgents/org.rosetta3.elf-watcher.plist"
-	@echo "Installed & ad-hoc signed rosetta3, Rosetta3.app, and hook dylib (watcher plist installed disabled)"
+	@launchctl unload "$$HOME/Library/LaunchAgents/org.rosetta3.elf-watcher.plist" 2>/dev/null || true
+	@echo "Installed & ad-hoc signed rosetta3, Rosetta3.app, and hook dylib (watcher stopped/disabled)"
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -143,26 +144,26 @@ test: $(BIN) $(TEST_GEN)
 	@echo "=== Inspect hello_x86_64.elf ==="
 	$(BIN) --inspect $(TEST_HELLO)
 	@echo "=== Run hello_x86_64.elf (with syscall trace) ==="
-	$(BIN) --trace $(TEST_HELLO) | grep -q "Hello from an x86_64 Linux ELF binary"
+	@out=$$($(BIN) --trace $(TEST_HELLO)) && printf '%s\n' "$$out" && printf '%s\n' "$$out" | grep -q "Hello from an x86_64 Linux ELF binary"
 	@echo "=== Run math_x86_64.elf ==="
-	$(BIN) $(TEST_MATH) | grep -q "Sum(1..10) = 55"
+	@out=$$($(BIN) $(TEST_MATH)) && printf '%s\n' "$$out" && printf '%s\n' "$$out" | grep -q "Sum(1..10) = 55"
 	@echo "=== Run gui_x86_64.elf (headless Cocoa GUI translation trace) ==="
-	$(BIN) --trace --headless-gui $(TEST_GUI) | grep -q "GUI ELF executed and translated all Cocoa calls successfully!"
+	@out=$$($(BIN) --trace --headless-gui $(TEST_GUI)) && printf '%s\n' "$$out" && printf '%s\n' "$$out" | grep -q "GUI ELF executed and translated all Cocoa calls successfully!"
 	@echo "=== Inspect & Run hello_i386.elf (32-bit i386 -> 64-bit translation) ==="
 	$(BIN) --inspect $(TEST_I386)
-	$(BIN) --trace $(TEST_I386) | grep -q "Hello from a 32-bit i386 Linux ELF"
+	@out=$$($(BIN) --trace $(TEST_I386)) && printf '%s\n' "$$out" && printf '%s\n' "$$out" | grep -q "Hello from a 32-bit i386 Linux ELF"
 	@echo "=== Run threads_x86_64.elf (clone + futex multithreading) ==="
-	$(BIN) $(BUILD_DIR)/threads_x86_64.elf | grep -q "result=42"
+	@out=$$($(BIN) $(BUILD_DIR)/threads_x86_64.elf) && printf '%s\n' "$$out" && printf '%s\n' "$$out" | grep -q "result=42"
 	@echo "=== Run tls_i386.elf (32-bit set_thread_area + %gs:0) ==="
-	$(BIN) $(BUILD_DIR)/tls_i386.elf | grep -q "0x12345678 verified!"
+	@out=$$($(BIN) $(BUILD_DIR)/tls_i386.elf) && printf '%s\n' "$$out" && printf '%s\n' "$$out" | grep -q "0x12345678 verified!"
 	@echo "=== Inspect & Run hello_aarch64.elf (AArch64 / ARM64 routing) ==="
 	$(BIN) --inspect $(BUILD_DIR)/hello_aarch64.elf
-	$(BIN) --trace $(BUILD_DIR)/hello_aarch64.elf | grep -q "Hello from an AArch64 (ARM64) Linux ELF"
+	@out=$$($(BIN) --trace $(BUILD_DIR)/hello_aarch64.elf) && printf '%s\n' "$$out" && printf '%s\n' "$$out" | grep -q "Hello from an AArch64 (ARM64) Linux ELF"
 	@echo "=== Inspect & Run hello_win64.exe (Windows PE32+ routing) ==="
 	$(BIN) --inspect $(BUILD_DIR)/hello_win64.exe
-	$(BIN) --trace $(BUILD_DIR)/hello_win64.exe | grep -q "Hello from a Windows PE32+ (.exe)"
+	@out=$$($(BIN) --trace $(BUILD_DIR)/hello_win64.exe) && printf '%s\n' "$$out" && printf '%s\n' "$$out" | grep -q "Hello from a Windows PE32+ (.exe)"
 	@echo "=== Run x86_fixes_x86_64.elf (RCL/RCR, OF, LZCNT, POPCNT, CMOV32) ==="
-	$(BIN) $(BUILD_DIR)/x86_fixes_x86_64.elf | grep -q "All x86_64 fixes verified"
+	@out=$$($(BIN) $(BUILD_DIR)/x86_fixes_x86_64.elf) && printf '%s\n' "$$out" && printf '%s\n' "$$out" | grep -q "All x86_64 fixes verified"
 
 clean:
 	rm -rf $(BUILD_DIR)
@@ -189,7 +190,7 @@ $(WIN_DIR)/rosetta3-watcher.exe: $(WIN_DIR)/win_watcher.o
 	$(WIN_CC) -static $< -o $@ -mwindows -luser32 -ladvapi32
 
 PKG_TOOL := $(BUILD_DIR)/r3-packager
-VERSION := 2.00
+VERSION := 2.01
 
 $(PKG_TOOL): tools/r3pkg.m | $(BUILD_DIR)
 	$(CC) $(OBJCFLAGS) $< -framework Foundation -o $@

@@ -142,11 +142,17 @@ typedef struct {
 
 /* Isolated guest virtual memory segment */
 typedef struct {
-    uint64_t vaddr;
-    uint64_t size;
-    uint32_t flags;
-    uint8_t *host_mem;
-    bool     is_host_mmap;
+    uint8_t   *base;
+    size_t     len;
+    atomic_int refcnt;
+} R3_HostMmap;
+
+typedef struct {
+    uint64_t     vaddr;
+    uint64_t     size;
+    uint32_t     flags;
+    uint8_t     *host_mem;
+    R3_HostMmap *host_mmap;
 } R3_Segment;
 
 /* GDT / TLS user_desc slot for 32-bit i386 set_thread_area / GS/FS segments */

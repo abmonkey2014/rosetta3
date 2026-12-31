@@ -610,30 +610,61 @@ static void find_rosetta3_bin(char *out, size_t out_sz) {
     snprintf(out, out_sz, "rosetta3");
 }
 
-static char **read_guest_str_array_dyn(R3_GuestImage *image, uint64_t arr_va, bool is32, int *out_count) {
+static char **read_guest_str_array_dyn(R3_GuestImage *image, uint64_t arr_va, bool is32, int *out_count, int *out_err) {
     size_t cap = 64, count = 0;
     char **out = calloc(cap, sizeof(char *));
-    if (!out) { if (out_count) *out_count = 0; return NULL; }
+    if (!out) { if (out_count) *out_count = 0; if (out_err) *out_err = -ENOMEM; return NULL; }
+    if (out_err) *out_err = 0;
     if (arr_va == 0) { if (out_count) *out_count = 0; return out; }
     while (count < 65535) {
         uint64_t ptr = 0;
         if (is32) {
             uint32_t p32 = 0;
-            if (!r3_mem_read_u32(image, arr_va + count * 4ULL, &p32)) break;
+            if (!r3_mem_read_u32(image, arr_va + count * 4ULL, &p32)) { if (out_err) *out_err = -EFAULT; break; }
             ptr = p32;
         } else {
-            if (!r3_mem_read_u64(image, arr_va + count * 8ULL, &ptr)) break;
+            if (!r3_mem_read_u64(image, arr_va + count * 8ULL, &ptr)) { if (out_err) *out_err = -EFAULT; break; }
         }
         if (ptr == 0) break;
-        char buf[4096];
-        if (!r3_copy_guest_cstr(image, ptr, buf, sizeof(buf))) break;
+        size_t slen = 0;
+        bool nul = false;
+        const size_t max_arg = 131072;
+        while (slen < max_arg) {
+            uint8_t ch = 0;
+            if (!r3_mem_read_u8(image, ptr + slen, &ch)) { if (out_err) *out_err = -EFAULT; break; }
+            slen++;
+            if (ch == 0) { nul = true; break; }
+        }
+        if (!nul) {
+            if (out_err && *out_err == 0) *out_err = -7; /* -LINUX_E2BIG */
+            for (size_t i = 0; i < count; i++) free(out[i]);
+            free(out);
+            if (out_count) *out_count = 0;
+            return NULL;
+        }
+        char *s = malloc(slen);
+        if (!s || !r3_mem_read(image, ptr, s, slen)) {
+            free(s);
+            if (out_err) *out_err = -EFAULT;
+            for (size_t i = 0; i < count; i++) free(out[i]);
+            free(out);
+            if (out_count) *out_count = 0;
+            return NULL;
+        }
         if (count + 2 >= cap) {
             cap *= 2;
             char **grown = realloc(out, cap * sizeof(char *));
-            if (!grown) break;
+            if (!grown) {
+                free(s);
+                if (out_err) *out_err = -ENOMEM;
+                for (size_t i = 0; i < count; i++) free(out[i]);
+                free(out);
+                if (out_count) *out_count = 0;
+                return NULL;
+            }
             out = grown;
         }
-        out[count++] = strdup(buf);
+        out[count++] = s;
     }
     out[count] = NULL;
     if (out_count) *out_count = (int)count;
@@ -656,15 +687,15 @@ int64_t r3_sys_execve(R3_GuestImage *image,
         return r3_map_darwin_errno(errno);
     }
 
-    int argc = 0, envc = 0;
-    char **guest_argv = read_guest_str_array_dyn(image, argv_va, is32, &argc);
-    char **guest_envp = read_guest_str_array_dyn(image, envp_va, is32, &envc);
-    char **spawn_argv = calloc((size_t)argc + 3, sizeof(char *));
+    int argc = 0, envc = 0, err_a = 0, err_e = 0;
+    char **guest_argv = read_guest_str_array_dyn(image, argv_va, is32, &argc, &err_a);
+    char **guest_envp = guest_argv ? read_guest_str_array_dyn(image, envp_va, is32, &envc, &err_e) : NULL;
+    char **spawn_argv = (guest_argv && guest_envp) ? calloc((size_t)argc + 3, sizeof(char *)) : NULL;
     if (!guest_argv || !guest_envp || !spawn_argv) {
         if (guest_argv) { for (int i = 0; i < argc; i++) free(guest_argv[i]); free(guest_argv); }
         if (guest_envp) { for (int i = 0; i < envc; i++) free(guest_envp[i]); free(guest_envp); }
         free(spawn_argv);
-        return -ENOMEM;
+        return err_a ? err_a : (err_e ? err_e : -ENOMEM);
     }
 
     char rosetta_bin[1024] = {0};

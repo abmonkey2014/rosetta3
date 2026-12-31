@@ -168,7 +168,7 @@ static BOOL isELFMagicAtPath(NSString *path) {
     }
     BOOL hasAppleRosetta = [self isAppleRosettaInstalled];
     return [NSString stringWithFormat:
-            @"Rosetta2-style ELF Translator v2.00 (rosetta3)\n"
+            @"Rosetta2-style ELF Translator v2.01 (rosetta3)\n"
             @"  Host OS:              macOS %ld.%ld.%ld (%s)\n"
             @"  Apple Rosetta 2:      %@\n"
             @"  Built-in ELF Loader:  ELF32/ELF64 little-endian (ET_EXEC, ET_DYN)\n"
